@@ -117,11 +117,16 @@ async fn mock_send() -> Mock {
 
 struct Harness {
     app: Router,
-    _data: tempfile::TempDir,
+    state: nexus_api::SharedState,
+    data: tempfile::TempDir,
     storage: tempfile::TempDir,
 }
 
 async fn harness() -> Harness {
+    harness_with(P2pConfig::loopback()).await
+}
+
+async fn harness_with(config: P2pConfig) -> Harness {
     let data = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let db = Database::open_in_memory().await.unwrap();
@@ -129,7 +134,7 @@ async fn harness() -> Harness {
     let events = EventBus::default();
     let indexer = Indexer::new(db.clone(), events.clone(), vec![data.path().to_path_buf()]);
     let identity = Arc::new(NodeIdentity::generate());
-    let p2p = Arc::new(P2pNode::start(identity.secret_bytes(), P2pConfig::loopback()).await.unwrap());
+    let p2p = Arc::new(P2pNode::start(identity.secret_bytes(), config).await.unwrap());
     let state = Arc::new(AppState::new(
         db.clone(),
         StorageManager::new(db.clone(), device.id.clone(), vec![data.path().to_path_buf()]),
@@ -141,8 +146,9 @@ async fn harness() -> Harness {
         identity,
         NetRuntime::new(p2p, true),
     ));
-    let app = nexus_api::router(state, None).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
-    Harness { app, _data: data, storage }
+    nexus_api::p2p::spawn_server(state.clone(), nexus_api::router(state.clone(), None));
+    let app = nexus_api::router(state.clone(), None).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+    Harness { app, state, data, storage }
 }
 
 async fn call(app: &Router, method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
@@ -237,7 +243,7 @@ async fn links_are_encrypted_and_can_be_taken_down() {
 
     // A file with a password.
     let (s, v) = call(app, Method::POST, "/api/v1/shares", Some(t),
-        Some(json!({ "file_id": report, "expires_secs": 3600, "downloads": 2, "password": "open sesame" }))).await;
+        Some(json!({ "file_id": report, "provider": "send", "expires_secs": 3600, "downloads": 2, "password": "open sesame" }))).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     assert_eq!(v["status"], "uploading");
     let link = wait_for(app, t, v["id"].as_str().unwrap()).await;
@@ -258,7 +264,7 @@ async fn links_are_encrypted_and_can_be_taken_down() {
     assert_eq!(stored.auth, share::b64(&share::password_auth_key("open sesame", url)));
 
     // A folder becomes one zip file.
-    let (s, v) = call(app, Method::POST, "/api/v1/shares", Some(t), Some(json!({ "file_id": pics }))).await;
+    let (s, v) = call(app, Method::POST, "/api/v1/shares", Some(t), Some(json!({ "file_id": pics, "provider": "send" }))).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     let folder = wait_for(app, t, v["id"].as_str().unwrap()).await;
     assert_eq!(folder["status"], "active", "{folder}");
@@ -305,4 +311,150 @@ async fn links_are_encrypted_and_can_be_taken_down() {
     assert!(!send.files.lock().unwrap().contains_key("f1"));
     let (_, list) = call(app, Method::GET, "/api/v1/shares", Some(t), None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Links from this PC
+
+/// Sends one request the way the link page does and reads the answer: the
+/// JSON header and whatever follows it.
+async fn ask(conn: &nexus_network::Connection, body: Value) -> (Value, Vec<u8>) {
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let body = body.to_string();
+    send.write_all(&(body.len() as u32).to_be_bytes()).await.unwrap();
+    send.write_all(body.as_bytes()).await.unwrap();
+    send.finish().unwrap();
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await.unwrap();
+    let mut header = vec![0u8; u32::from_be_bytes(len) as usize];
+    recv.read_exact(&mut header).await.unwrap();
+    let rest = recv.read_to_end(64 * 1024 * 1024).await.unwrap();
+    (serde_json::from_slice(&header).unwrap(), rest)
+}
+
+#[tokio::test]
+async fn links_from_this_pc_are_served_by_the_node() {
+    // Loopback only, with a relay of its own configured: such links carry
+    // the relay's address, and relays are not turned off.
+    let config = P2pConfig {
+        relay: nexus_network::RelayChoice::Custom(vec!["https://127.0.0.1:9/".into()]),
+        ..P2pConfig::loopback()
+    };
+    let h = harness_with(config).await;
+    let app = &h.app;
+    let content: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(h.storage.path().join("report.bin"), &content).unwrap();
+    std::fs::create_dir(h.storage.path().join("pics")).unwrap();
+    std::fs::write(h.storage.path().join("pics").join("a.txt"), b"first picture").unwrap();
+
+    let (s, _) = call(app, Method::POST, "/api/v1/setup", None,
+        Some(json!({ "node_name": "Desk", "username": "owner", "password": "correct horse" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let token = login(app, "owner", "correct horse").await;
+    let t = token.as_str();
+    let (s, v) = call(app, Method::POST, "/api/v1/storage/roots", Some(t), Some(json!({ "path": h.storage.path().to_string_lossy() }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let root = v["id"].as_str().unwrap().to_string();
+    for _ in 0..100 {
+        let (_, v) = call(app, Method::GET, &format!("/api/v1/storage/roots/{root}/stats"), Some(t), None).await;
+        if v["scanning"] == false && v["scan"]["status"] == "idle" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let report = item(app, t, &root, "", "report.bin").await;
+    let pics = item(app, t, &root, "", "pics").await;
+
+    // The page links open: HTTPS only, and the default until one is set.
+    let (_, v) = call(app, Method::GET, "/api/v1/shares/services", Some(t), None).await;
+    assert_eq!(v["page_url"], nexus_api::links::DEFAULT_PAGE);
+    assert!(v["pc_problem"].is_null(), "{v}");
+    let (s, _) = call(app, Method::PUT, "/api/v1/shares/services", Some(t), Some(json!({ "page_url": "http://me.example/link" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = call(app, Method::PUT, "/api/v1/shares/services", Some(t), Some(json!({ "page_url": "https://me.example/link" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["page_url"], "https://me.example/link/");
+
+    // temp.sh is gone.
+    let (s, _) = call(app, Method::POST, "/api/v1/shares", Some(t), Some(json!({ "file_id": report, "provider": "tempsh" }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // A file: the link works at once, and nothing is uploaded.
+    let (s, link) = call(app, Method::POST, "/api/v1/shares", Some(t),
+        Some(json!({ "file_id": report, "downloads": 2, "password": "open sesame" }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{link}");
+    assert_eq!((link["status"].as_str(), link["provider"].as_str()), (Some("active"), Some("pc")));
+    assert!(link.get("token_hash").is_none() && link.get("password_hash").is_none(), "secrets stay on the node");
+    let url = link["url"].as_str().unwrap();
+    let (page, fragment) = url.split_once('#').unwrap();
+    assert_eq!(page, "https://me.example/link/");
+    let parts: Vec<&str> = fragment.split('.').collect();
+    assert_eq!(parts.len(), 5, "version, computer, link, token and relay: {fragment}");
+    assert_eq!(parts[0], "1");
+    assert_eq!(parts[1], nexus_network::key_string(&h.state.net.p2p.id()));
+    assert_eq!(parts[2], link["id"].as_str().unwrap());
+    assert_eq!(share::b64_decode(parts[4]), b"https://127.0.0.1:9/");
+    let (id, secret) = (parts[2], parts[3]);
+
+    // A browser connects with the link protocol.
+    let browser = P2pNode::start([42u8; 32], P2pConfig::loopback()).await.unwrap();
+    let conn = browser
+        .connect_with(h.state.net.p2p.id(), &h.state.net.p2p.hints(), nexus_api::links::LINK_ALPN)
+        .await
+        .unwrap();
+
+    let (v, _) = ask(&conn, json!({ "link": id, "token": "wrong", "op": "info" })).await;
+    assert_eq!(v["error"], "not_found", "a wrong token learns nothing: {v}");
+    let (v, _) = ask(&conn, json!({ "link": id, "token": secret, "op": "info" })).await;
+    assert_eq!(v["error"], "password");
+    assert!(v.get("name").is_none(), "the name stays hidden without the password");
+    let (v, _) = ask(&conn, json!({ "link": id, "token": secret, "op": "info", "password": "guess" })).await;
+    assert_eq!(v["error"], "wrong_password");
+    let (v, _) = ask(&conn, json!({ "link": id, "token": secret, "op": "info", "password": "open sesame" })).await;
+    assert_eq!((v["ok"].as_bool(), v["name"].as_str(), v["size"].as_u64()), (Some(true), Some("report.bin"), Some(content.len() as u64)));
+
+    // Two downloads, the second resumed part way: then it is used up.
+    let (v, body) = ask(&conn, json!({ "link": id, "token": secret, "op": "get", "password": "open sesame" })).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(body, content);
+    let (_, body) = ask(&conn, json!({ "link": id, "token": secret, "op": "get", "password": "open sesame", "offset": 1000 })).await;
+    assert_eq!(body, &content[1000..]);
+    let mut used = false;
+    for _ in 0..50 {
+        let (v, _) = ask(&conn, json!({ "link": id, "token": secret, "op": "info", "password": "open sesame" })).await;
+        if v["error"] == "expired" {
+            used = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(used, "a link with 2 downloads stops after 2");
+    let (_, list) = call(app, Method::GET, "/api/v1/shares", Some(t), None).await;
+    let listed = list.as_array().unwrap().iter().find(|l| l["id"] == id).unwrap();
+    assert_eq!((listed["downloaded"].as_i64(), listed["status"].as_str()), (Some(2), Some("expired")));
+
+    // A folder is packed once and served as a zip, for good when asked.
+    let (s, v) = call(app, Method::POST, "/api/v1/shares", Some(t), Some(json!({ "file_id": pics, "expires_secs": 0 }))).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let folder = wait_for(app, t, v["id"].as_str().unwrap()).await;
+    assert_eq!(folder["status"], "active", "{folder}");
+    assert_eq!(folder["expires_at"].as_i64(), Some(nexus_api::links::NEVER));
+    let fragment = folder["url"].as_str().unwrap().split_once('#').unwrap().1.to_string();
+    let parts: Vec<&str> = fragment.split('.').collect();
+    let (fid, fsecret) = (parts[2], parts[3]);
+    let (v, zip) = ask(&conn, json!({ "link": fid, "token": fsecret, "op": "get" })).await;
+    assert_eq!((v["name"].as_str(), v["mime"].as_str()), (Some("pics.zip"), Some("application/zip")));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let mut a = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("pics/a.txt").unwrap(), &mut a).unwrap();
+    assert_eq!(a, "first picture");
+    let kept = h.data.path().join("links").join(format!("{fid}.zip"));
+    assert!(kept.exists());
+
+    // Taking it down stops it at once and removes the zip.
+    let (s, _) = call(app, Method::DELETE, &format!("/api/v1/shares/{fid}"), Some(t), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(!kept.exists());
+    let (v, _) = ask(&conn, json!({ "link": fid, "token": fsecret, "op": "get" })).await;
+    assert_eq!(v["error"], "not_found");
 }

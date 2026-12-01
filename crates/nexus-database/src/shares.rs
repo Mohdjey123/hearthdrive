@@ -31,6 +31,14 @@ pub struct Share {
     pub owner_key: String,
     pub created_by: String,
     pub created_at: i64,
+    /// "Link from this PC" only: BLAKE3 of the link's token (hex).
+    #[serde(skip)]
+    pub token_hash: Option<String>,
+    #[serde(skip)]
+    pub password_hash: Option<String>,
+    /// A shared folder's zip, served while the link lasts.
+    #[serde(skip)]
+    pub local_path: Option<String>,
 }
 
 pub struct NewShare<'a> {
@@ -44,13 +52,14 @@ pub struct NewShare<'a> {
     pub expires_at: i64,
     pub downloads: Option<i64>,
     pub has_password: bool,
-    pub job_id: &'a str,
+    pub job_id: Option<&'a str>,
     pub owner_key: &'a str,
     pub created_by: &'a str,
 }
 
 const COLUMNS: &str = "id, file_id, root_id, name, is_dir, size, provider, service, url, remote_id, owner_token, \
-                       expires_at, downloads, downloaded, has_password, status, error, job_id, owner_key, created_by, created_at";
+                       expires_at, downloads, downloaded, has_password, status, error, job_id, owner_key, created_by, created_at, \
+                       token_hash, password_hash, local_path";
 
 impl Database {
     pub async fn create_share(&self, s: &NewShare<'_>) -> Result<Share> {
@@ -156,6 +165,44 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(r.rows_affected())
+    }
+
+    /// The secrets of a "Link from this PC": its token's hash and the
+    /// password's, if it has one.
+    pub async fn set_share_secrets(&self, id: &str, token_hash: &str, password_hash: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE shares SET token_hash = ?, password_hash = ? WHERE id = ?")
+            .bind(token_hash)
+            .bind(password_hash)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_share_local_path(&self, id: &str, path: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE shares SET local_path = ? WHERE id = ?").bind(path).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Counts a finished download of a "Link from this PC". A link whose
+    /// downloads are all used stops working.
+    pub async fn count_share_download(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE shares SET downloaded = downloaded + 1, \
+             status = CASE WHEN downloads IS NOT NULL AND downloaded + 1 >= downloads THEN 'expired' ELSE status END \
+             WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Kept folder zips of links that no longer work, as `(id, path)`.
+    pub async fn stale_share_files(&self) -> Result<Vec<(String, String)>> {
+        Ok(sqlx::query_as("SELECT id, local_path FROM shares WHERE local_path IS NOT NULL AND status != 'active' AND status != 'uploading'")
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Marks links whose time is up as expired, and drops the key.

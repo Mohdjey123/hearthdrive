@@ -28,6 +28,11 @@ pub use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream};
 /// per bidirectional stream.
 pub const ALPN: &[u8] = b"nexus/http/1";
 
+/// Protocol for "Link from this PC" share links: browsers (the link page,
+/// iroh in WebAssembly) download a shared file from this node. Anyone may
+/// connect with it; every request must carry a link's secret token.
+pub const LINK_ALPN: &[u8] = b"hearthdrive/link/1";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long the endpoint may look for a relay before reporting "local only".
 const STARTUP_GRACE: Duration = Duration::from_secs(20);
@@ -230,6 +235,24 @@ impl P2pNode {
         self.endpoint.id()
     }
 
+    /// Which relays this node uses.
+    pub fn relay_choice(&self) -> &RelayChoice {
+        &self.config.relay
+    }
+
+    /// The relay a browser must use to reach this node, when it is not one
+    /// of the public relays (which browsers find by key): the home relay if
+    /// connected, otherwise the first one configured.
+    pub fn own_relay(&self) -> Option<String> {
+        let RelayChoice::Custom(urls) = &self.config.relay else { return None };
+        let relays = self.endpoint.home_relay_status().get();
+        relays
+            .iter()
+            .find(|r| r.is_connected())
+            .map(|r| r.url().to_string())
+            .or_else(|| urls.first().cloned())
+    }
+
     /// Ways to reach this node: its home relay first, then direct addresses.
     pub fn hints(&self) -> Vec<String> {
         let addr = self.endpoint.addr();
@@ -329,6 +352,16 @@ impl P2pNode {
         };
         self.conns.lock().unwrap_or_else(|e| e.into_inner()).insert(key, conn.clone());
         Ok(conn)
+    }
+
+    /// A new connection to `key` with another protocol (not cached).
+    pub async fn connect_with(&self, key: PublicKey, hints: &[String], alpn: &[u8]) -> Result<Connection, String> {
+        let addr = endpoint_addr(key, hints);
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.endpoint.connect(addr, alpn)).await {
+            Ok(Ok(conn)) => Ok(conn),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("timed out".into()),
+        }
     }
 
     fn cached(&self, key: &PublicKey) -> Option<Connection> {
@@ -434,7 +467,7 @@ async fn bind(secret: [u8; 32], config: &P2pConfig, port: Option<u16>) -> Result
     };
     builder = builder
         .secret_key(SecretKey::from_bytes(&secret))
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), LINK_ALPN.to_vec()])
         .relay_mode(config.relay_mode()?);
     if !config.portmapper {
         builder = builder.portmapper_config(PortmapperConfig::Disabled);

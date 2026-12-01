@@ -1,0 +1,38 @@
+# The page behind "Link from this PC" share links: iroh compiled to
+# WebAssembly, so a browser can download a shared file straight from the
+# computer that has it. Built on its own (not part of the main workspace):
+#
+#   wasm-pack build --target web --release --out-dir web/pkg --no-typescript
+#
+# The finished page is the web/ folder. See apps/link-page/README.md.
+[package]
+name = "hearthdrive-link"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Must speak the same protocol as the node: keep it on the node's iroh version.
+iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
+base64 = "0.22"
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-multivalue"]
+
+[workspace]

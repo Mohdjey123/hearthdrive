@@ -1,16 +1,13 @@
-//! Share links: a file uploaded to a link service, so anyone with the link
-//! can download it from anywhere.
+//! Send links: a file uploaded to a [Send](https://github.com/timvisee/send)
+//! service, so anyone with the link can download it while this computer is
+//! off. (Links from this PC upload nothing: see [`crate::links`].)
 //!
-//! **Send** (the default) is end-to-end encrypted. The file is encrypted
-//! here with a random key before it leaves this device; the key travels only
-//! in the link's `#` part, which browsers never send to the server. The
-//! service stores data it cannot read, and the recipient's browser decrypts
-//! it. This follows the protocol of [Send](https://github.com/timvisee/send):
-//! keys from HKDF-SHA256, metadata in AES-128-GCM, content in
+//! It is end-to-end encrypted. The file is encrypted here with a random key
+//! before it leaves this device; the key travels only in the link's `#`
+//! part, which browsers never send to the server. The service stores data it
+//! cannot read, and the recipient's browser decrypts it. This follows Send's
+//! protocol: keys from HKDF-SHA256, metadata in AES-128-GCM, content in
 //! `aes128gcm` encrypted records (RFC 8188) of 64 KiB.
-//!
-//! **temp.sh** takes larger files for longer but is not encrypted: the
-//! service can read what is uploaded.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,10 +27,6 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// The public Send instance used unless another is set.
 pub const DEFAULT_SEND: &str = "https://send.vis.ee";
-pub const TEMPSH: &str = "https://temp.sh";
-/// temp.sh keeps files for 3 days and takes up to 4 GB.
-pub const TEMPSH_MAX_SIZE: u64 = 4_000_000_000;
-pub const TEMPSH_EXPIRE_SECS: u64 = 3 * 24 * 3600;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A silent connection during an upload is given up after this long.
@@ -83,7 +76,7 @@ fn hkdf_into(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) {
         .expect("HKDF output length is valid");
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut out = [0u8; N];
     SystemRandom::new().fill(&mut out).map_err(|_| NexusError::internal("no secure random numbers"))?;
     Ok(out)
@@ -532,54 +525,6 @@ pub async fn send_info(base: &str, id: &str, owner_token: &str) -> Result<Option
         Err(NexusError::NotFound(_)) => Ok(None),
         Err(e) => Err(e),
     }
-}
-
-// ---------------------------------------------------------------------------
-// temp.sh
-
-/// Uploads a file to temp.sh as it is (not encrypted). Returns the link.
-pub async fn tempsh_upload(path: &Path, size: u64, name: &str, mime: &str, watch: Arc<dyn Watch>) -> Result<String> {
-    let file = tokio::fs::File::open(path).await?;
-    let stream = futures_util::stream::unfold((file, 0u64, watch), |(mut file, sent, watch)| async move {
-        if watch.cancelled() {
-            return Some((Err(std::io::Error::other("cancelled")), (file, sent, watch)));
-        }
-        let mut buf = vec![0u8; 256 * 1024];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                let sent = sent + n as u64;
-                watch.sent(sent);
-                Some((Ok::<_, std::io::Error>(buf), (file, sent, watch)))
-            }
-            Err(e) => Some((Err(e), (file, sent, watch))),
-        }
-    });
-    let part = reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), size)
-        .file_name(name.to_string())
-        .mime_str(mime)
-        .map_err(|e| unavailable("temp.sh", e))?;
-    let form = reqwest::multipart::Form::new().part("file", part);
-    let res = http()
-        .post(format!("{TEMPSH}/upload"))
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| unavailable("temp.sh", e))?;
-    let status = res.status();
-    let text = res.text().await.map_err(|e| unavailable("temp.sh", e))?;
-    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-        return Err(NexusError::invalid("This file is larger than temp.sh accepts"));
-    }
-    if !status.is_success() {
-        return Err(unavailable("temp.sh", format!("answered {status}")));
-    }
-    let link = text.trim().replacen("http://", "https://", 1);
-    if !link.starts_with("https://temp.sh/") || link.contains(char::is_whitespace) {
-        return Err(unavailable("temp.sh", "unexpected answer"));
-    }
-    Ok(link)
 }
 
 #[cfg(test)]

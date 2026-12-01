@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, Lock, ShieldAlert, ShieldCheck, Share2 } from 'lucide-react'
+import { Check, Copy, Lock, Monitor, ShieldCheck, Share2 } from 'lucide-react'
 import { fileApi, type FileEntry, type ShareLink } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { navigate } from '../hooks/useRoute'
@@ -7,17 +7,31 @@ import { formatBytes } from '../lib/format'
 import { copyText } from './Pairing'
 import { Button, ErrorNote, Field, Input, Modal, ProgressBar, Spinner, cx } from './ui'
 
-const EXPIRY: [number, string][] = [
+const SEND_EXPIRY: [number, string][] = [
   [300, '5 minutes'],
   [3600, '1 hour'],
   [86400, '1 day'],
   [3 * 86400, '3 days'],
   [7 * 86400, '7 days'],
 ]
+/** Links from this PC can last longer, or for good (0). */
+const PC_EXPIRY: [number, string][] = [
+  [3600, '1 hour'],
+  [86400, '1 day'],
+  [7 * 86400, '7 days'],
+  [30 * 86400, '30 days'],
+  [0, 'Until I take it down'],
+]
 const DOWNLOADS = [1, 2, 3, 5, 10, 20, 50, 100]
+/** `expires_at` of a link that never expires. */
+const NEVER = 253_402_300_799_000
 
 export function expiryLabel(secs: number) {
-  return EXPIRY.find(([s]) => s === secs)?.[1] ?? `${Math.round(secs / 3600)} hours`
+  return [...SEND_EXPIRY, ...PC_EXPIRY].find(([s]) => s === secs)?.[1] ?? `${Math.round(secs / 3600)} hours`
+}
+
+export function neverExpires(link: ShareLink) {
+  return link.expires_at >= NEVER
 }
 
 const select = 'h-8 w-full rounded-md border border-line bg-bg px-2 text-fg outline-none focus:border-accent'
@@ -36,33 +50,51 @@ export async function passOn(link: ShareLink) {
   await copyText(link.url, 'Link copied')
 }
 
+type Provider = 'pc' | 'send'
+
 /**
- * Makes a link anyone can download a file or folder with. Send encrypts it
- * on the device holding it first; temp.sh takes it as it is.
+ * Makes a link anyone can download a file or folder with. From this PC
+ * (the default), the computer sends it itself while someone downloads, and
+ * nothing is uploaded. Send uploads a copy, encrypted first, for when the
+ * computer will be off.
  */
 export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix: string; onClose: () => void }) {
   const fapi = fileApi(prefix)
   const services = useResource(() => fapi.shareServices(), [prefix])
-  const [provider, setProvider] = useState<'send' | 'tempsh'>('send')
-  const [expires, setExpires] = useState(86400)
-  const [downloads, setDownloads] = useState(1)
+  const [provider, setProvider] = useState<Provider>('pc')
+  const [expires, setExpires] = useState(7 * 86400)
+  const [downloads, setDownloads] = useState<number | null>(null)
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [link, setLink] = useState<ShareLink | null>(null)
 
   const limits = services.data?.send
-  const expiryChoices = EXPIRY.filter(([s]) => !limits || s <= limits.MAX_EXPIRE_SECONDS)
-  const downloadChoices = DOWNLOADS.filter((n) => !limits || n <= limits.MAX_DOWNLOADS)
   const sendDown = !!services.data && !limits
-  useEffect(() => {
-    if (sendDown) setProvider('tempsh')
-  }, [sendDown])
-  useEffect(() => {
-    if (expiryChoices.length && !expiryChoices.some(([s]) => s === expires)) setExpires(expiryChoices[expiryChoices.length - 1][0])
-  }, [limits?.MAX_EXPIRE_SECONDS])
+  const pcProblem = services.data?.pc_problem ?? null
+  // Older computers (before links from this PC) answer without it.
+  const pcOffered = !!services.data && 'page_url' in services.data
+  const pcDown = !!services.data && (!pcOffered || !!pcProblem)
+  const expiryChoices =
+    provider === 'pc' ? PC_EXPIRY : SEND_EXPIRY.filter(([s]) => !limits || s <= limits.MAX_EXPIRE_SECONDS)
+  const downloadChoices = DOWNLOADS.filter((n) => provider === 'pc' || !limits || n <= limits.MAX_DOWNLOADS)
 
-  // Follow the upload until the link works.
+  useEffect(() => {
+    if (pcDown && !sendDown) setProvider('send')
+  }, [pcDown, sendDown])
+  // Each kind of link starts from its own sensible limits.
+  useEffect(() => {
+    if (provider === 'pc') {
+      setExpires(7 * 86400)
+      setDownloads(null)
+    } else {
+      const choices = SEND_EXPIRY.filter(([s]) => !limits || s <= limits.MAX_EXPIRE_SECONDS)
+      setExpires(choices.some(([s]) => s === 86400) ? 86400 : (choices[choices.length - 1]?.[0] ?? 86400))
+      setDownloads(1)
+    }
+  }, [provider, limits?.MAX_EXPIRE_SECONDS])
+
+  // Follow the packing or upload until the link works.
   const uploading = link?.status === 'uploading'
   useEffect(() => {
     if (!uploading || !link) return
@@ -77,9 +109,7 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
     return () => clearInterval(t)
   }, [uploading, link?.id])
 
-  const tooBig =
-    !file.is_dir &&
-    (provider === 'send' ? !!limits && file.size > limits.MAX_FILE_SIZE : !!services.data && file.size > services.data.tempsh_max_size)
+  const tooBig = provider === 'send' && !file.is_dir && !!limits && file.size > limits.MAX_FILE_SIZE
 
   const create = async () => {
     setBusy(true)
@@ -88,7 +118,9 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
       const made = await fapi.createShare({
         file_id: file.id,
         provider,
-        ...(provider === 'send' ? { expires_secs: expires, downloads, password: password || undefined } : {}),
+        expires_secs: expires,
+        ...(downloads != null ? { downloads } : {}),
+        password: password || undefined,
       })
       setLink(made)
     } catch (e) {
@@ -99,9 +131,13 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
   }
 
   const name = file.is_dir ? `${file.filename}.zip` : file.filename
+  const what = file.is_dir ? 'the folder' : 'the file'
 
   if (link) {
     const pct = link.bytes_total ? (link.bytes_done ?? 0) / link.bytes_total : 0
+    const pc = link.provider === 'pc'
+    const limit = link.downloads == null ? null : link.downloads === 1 ? '1 download' : `${link.downloads} downloads`
+    const lasts = pc && neverExpires(link) ? 'until you take it down' : `for ${expiryLabel(expires)}`
     return (
       <Modal
         open
@@ -117,12 +153,12 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
         {link.status === 'uploading' ? (
           <div className="space-y-2">
             <p>
-              {link.provider === 'send' ? 'Encrypting and uploading' : 'Uploading'} <span className="font-medium">{name}</span>…
+              {pc ? 'Packing' : 'Encrypting and uploading'} <span className="font-medium">{name}</span>…
             </p>
             <ProgressBar value={pct} />
             <p className="text-[12px] text-subtle">
               {link.bytes_total ? `${formatBytes(link.bytes_done ?? 0)} of ${formatBytes(link.bytes_total)}` : file.is_dir ? 'Packing the folder' : 'Starting'}
-              {' · '}You can close this; the upload continues and the link appears under Shares.
+              {' · '}You can close this; the link appears under Sharing when it is ready.
             </p>
           </div>
         ) : link.status === 'active' && link.url ? (
@@ -136,13 +172,14 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
               <Button icon={<Share2 className="size-3.5" />} onClick={() => void passOn(link)}>Send with another app</Button>
             )}
             <p className="text-[12px] text-subtle">
-              {link.provider === 'send'
-                ? `Works for ${link.downloads === 1 ? '1 download' : `${link.downloads} downloads`} or ${expiryLabel(expires)}, whichever comes first.${link.has_password ? ' People need the password too: send it separately.' : ''} Anyone with the link can download the file.`
-                : 'Works for 3 days. Anyone with the link can download the file.'}
+              {pc
+                ? `Works ${lasts}${limit ? ` or for ${limit}, whichever comes first` : ''}, while this computer is on. Nothing was uploaded: the computer sends ${what} itself when someone downloads it.`
+                : `Works for ${limit} or ${expiryLabel(expires)}, whichever comes first. Anyone with the link can download ${what}, even while this computer is off.`}
+              {link.has_password ? ' People need the password too: send it separately.' : ''}
             </p>
           </div>
         ) : (
-          <ErrorNote>{link.error ?? 'The upload did not finish'}</ErrorNote>
+          <ErrorNote>{link.error ?? 'The link could not be made'}</ErrorNote>
         )}
       </Modal>
     )
@@ -156,7 +193,12 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" loading={busy} disabled={!services.data || tooBig} onClick={() => void create()}>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={!services.data || tooBig || (provider === 'pc' ? pcDown : sendDown)}
+            onClick={() => void create()}
+          >
             Create link
           </Button>
         </>
@@ -168,59 +210,77 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
         <div className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-2">
             <ProviderCard
+              active={provider === 'pc'}
+              disabled={pcDown}
+              onClick={() => setProvider('pc')}
+              icon={<Monitor className="size-4 text-accent" />}
+              title="From this computer"
+              text={
+                pcProblem ??
+                (!pcOffered
+                  ? 'Update HearthDrive on this computer to share from it.'
+                  : services.data.pc_public_relay
+                    ? 'Nothing is uploaded. Works while this computer is on. Any size, but slow: about 1 Mbit/s.'
+                    : 'Nothing is uploaded. Works while this computer is on. Any size, through your own relay.')
+              }
+            />
+            <ProviderCard
               active={provider === 'send'}
               disabled={sendDown}
               onClick={() => setProvider('send')}
               icon={<ShieldCheck className="size-4 text-accent" />}
-              title="Send (encrypted)"
+              title="Upload a copy (Send)"
               text={
                 sendDown
                   ? services.data.send_error ?? 'Not reachable right now'
-                  : `Encrypted before it leaves this device. Up to ${formatBytes(limits!.MAX_FILE_SIZE)}.`
+                  : `Encrypted first. Works while this computer is off. Up to ${formatBytes(limits!.MAX_FILE_SIZE)}.`
               }
-            />
-            <ProviderCard
-              active={provider === 'tempsh'}
-              onClick={() => setProvider('tempsh')}
-              icon={<ShieldAlert className="size-4 text-warn" />}
-              title="temp.sh"
-              text="Not encrypted: the service can read it. Up to 4 GB, 3 days."
             />
           </div>
 
-          {provider === 'send' ? (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Link works for">
-                  <select value={expires} onChange={(e) => setExpires(Number(e.target.value))} className={select}>
-                    {expiryChoices.map(([s, label]) => <option key={s} value={s}>{label}</option>)}
-                  </select>
-                </Field>
-                <Field label="Downloads">
-                  <select value={downloads} onChange={(e) => setDownloads(Number(e.target.value))} className={select}>
-                    {downloadChoices.map((n) => <option key={n} value={n}>{n === 1 ? '1 download' : `${n} downloads`}</option>)}
-                  </select>
-                </Field>
-              </div>
-              <Field label="Password (optional)" hint="People need it to download. It is never stored on this device.">
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute top-2 left-2.5 size-4 text-subtle" />
-                  <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="pl-8" />
-                </div>
-              </Field>
-              <p className="text-[12px] text-subtle">
-                The key is in the link itself, after the #, so {hostOf(services.data.send_url)} stores only data it cannot read.
-                Anyone you give the link to can download {file.is_dir ? 'the folder' : 'the file'}.
-              </p>
-            </>
-          ) : (
-            <p className="rounded-md bg-warn-soft p-2.5 text-[12.5px]">
-              temp.sh receives {file.is_dir ? 'the folder' : 'the file'} as it is. Use it only for things that are not private.
-              The link works for 3 days and cannot be taken down early.
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Link works for">
+              <select value={expires} onChange={(e) => setExpires(Number(e.target.value))} className={select}>
+                {expiryChoices.map(([s, label]) => <option key={s} value={s}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="Downloads">
+              <select
+                value={downloads ?? 'any'}
+                onChange={(e) => setDownloads(e.target.value === 'any' ? null : Number(e.target.value))}
+                className={select}
+              >
+                {provider === 'pc' && <option value="any">No limit</option>}
+                {downloadChoices.map((n) => <option key={n} value={n}>{n === 1 ? '1 download' : `${n} downloads`}</option>)}
+              </select>
+            </Field>
+          </div>
+          <Field
+            label="Password (optional)"
+            hint={provider === 'pc' ? 'People need it to download. Only a scrambled form of it is kept.' : 'People need it to download. It is never stored on this device.'}
+          >
+            <div className="relative">
+              <Lock className="pointer-events-none absolute top-2 left-2.5 size-4 text-subtle" />
+              <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="pl-8" />
+            </div>
+          </Field>
+          <p className="text-[12px] text-subtle">
+            {provider === 'pc'
+              ? `The link opens a download page that connects to this computer through an encrypted relay. The relay cannot read ${what}, and nothing is stored anywhere else. Anyone you give the link to can download it.`
+              : `The key is in the link itself, after the #, so ${hostOf(services.data.send_url)} stores only data it cannot read. Anyone you give the link to can download ${what}.`}
+          </p>
+          {file.is_dir && (
+            <p className="text-[12px] text-subtle">
+              The folder is {provider === 'pc' ? 'packed into' : 'sent as'} one file, {name}{provider === 'pc' ? ', kept on this computer while the link works' : ''}.
             </p>
           )}
-          {file.is_dir && <p className="text-[12px] text-subtle">The folder is sent as one file, {name}.</p>}
-          {tooBig && <ErrorNote>This is larger than the service accepts.</ErrorNote>}
+          {provider === 'pc' && services.data.pc_public_relay && !sendDown && !file.is_dir && limits && file.size > 50e6 && file.size <= limits.MAX_FILE_SIZE && (
+            <p className="rounded-md bg-warn-soft p-2.5 text-[12.5px]">
+              Through the free public relay, {formatBytes(file.size)} takes about {Math.ceil(file.size / 125e3 / 60)} minutes to
+              download. Upload a copy with Send for a faster download.
+            </p>
+          )}
+          {tooBig && <ErrorNote>This is larger than the Send service accepts. Share it from this computer instead.</ErrorNote>}
           {error && <ErrorNote>{error}</ErrorNote>}
         </div>
       )}

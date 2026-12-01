@@ -8,6 +8,7 @@ mod auth;
 pub mod automation;
 mod error;
 pub mod docmeta;
+pub mod links;
 pub mod documents;
 pub mod media;
 pub mod nearby;

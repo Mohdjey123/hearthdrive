@@ -1,15 +1,22 @@
 //! Share links: anyone with the link can download a file or folder from
-//! anywhere, until it expires. See [`crate::share`] for the services.
+//! anywhere, until it expires.
 //!
-//! The upload runs as a job on the Transfers page. Folders are sent as one
-//! zip file. Passwords are never stored here: they are turned into a key
-//! that only the service keeps.
+//! **Link from this PC** (`pc`, the default) uploads nothing: the link opens
+//! a page that downloads straight from this computer ([`crate::links`]), so
+//! it works while this computer is on. **Send** uploads an encrypted copy
+//! (see [`crate::share`]) for when it will be off.
+//!
+//! A Send upload runs as a job on the Transfers page; so does packing a
+//! folder, which is shared as one zip file. Send passwords are never stored
+//! here: they are turned into a key that only the service keeps. A link
+//! from this PC keeps an Argon2id hash of its password.
 
 use super::audit;
 use super::files::tree_of;
 use super::transfers::{Job, finish_job};
 use crate::auth::AuthUser;
 use crate::error::ApiResult;
+use crate::links;
 use crate::share::{self, SendFile, Watch};
 use crate::state::{AppState, SharedState};
 use axum::Json;
@@ -28,8 +35,26 @@ use std::time::Duration;
 
 const SEND_URL_SETTING: &str = "share.send_url";
 
+const PAGE_URL_SETTING: &str = "share.page_url";
+
 pub async fn send_url(s: &AppState) -> String {
     s.db.get_setting(SEND_URL_SETTING).await.ok().flatten().unwrap_or_else(|| share::DEFAULT_SEND.to_string())
+}
+
+/// The page links from this PC open.
+pub async fn page_url(s: &AppState) -> String {
+    s.db.get_setting(PAGE_URL_SETTING).await.ok().flatten().unwrap_or_else(|| links::DEFAULT_PAGE.to_string())
+}
+
+/// Why links from this PC cannot work right now, if they cannot.
+fn pc_problem(s: &AppState) -> Option<&'static str> {
+    if !s.net.remote_enabled() {
+        return Some("Remote access is off, so nobody can reach this computer through a link. Turn it on under Devices.");
+    }
+    if *s.net.p2p.relay_choice() == nexus_network::RelayChoice::Disabled {
+        return Some("Relays are turned off on this computer, and browsers can only reach it through a relay.");
+    }
+    None
 }
 
 /// Owners and administrators see every link; everyone else their own.
@@ -78,9 +103,15 @@ pub struct Services {
     /// `None` when the Send service could not be reached.
     send: Option<share::SendLimits>,
     send_error: Option<String>,
-    tempsh_max_size: u64,
-    tempsh_expire_secs: u64,
-    /// Whether the caller may change the Send service.
+    /// The page links from this PC open, and the one used when none is set.
+    page_url: String,
+    default_page_url: &'static str,
+    /// Why links from this PC cannot work right now.
+    pc_problem: Option<&'static str>,
+    /// Downloads go through the public relays, which hold each computer to
+    /// about 1 Mbit/s (measured: ~125 KB/s), rather than the owner's own.
+    pc_public_relay: bool,
+    /// Whether the caller may change the services.
     can_configure: bool,
 }
 
@@ -96,26 +127,48 @@ pub async fn services(State(s): State<SharedState>, user: AuthUser) -> ApiResult
         send_url,
         send,
         send_error,
-        tempsh_max_size: share::TEMPSH_MAX_SIZE,
-        tempsh_expire_secs: share::TEMPSH_EXPIRE_SECS,
+        page_url: page_url(&s).await,
+        default_page_url: links::DEFAULT_PAGE,
+        pc_problem: pc_problem(&s),
+        pc_public_relay: *s.net.p2p.relay_choice() == nexus_network::RelayChoice::Default,
         can_configure: user.require(Action::ManageStorage).is_ok() && user.require_person().is_ok(),
     }))
 }
 
 #[derive(Deserialize)]
 pub struct ServiceSettings {
-    send_url: String,
+    #[serde(default)]
+    send_url: Option<String>,
+    #[serde(default)]
+    page_url: Option<String>,
 }
 
-/// `PUT /shares/services`: which Send service to use (owners and
-/// administrators). It must answer like one before it is saved.
+/// `PUT /shares/services` (owners and administrators): which Send service
+/// to use, which must answer like one before it is saved, and which page
+/// links from this PC open. Empty means the default. Links made earlier
+/// keep the page they were made with.
 pub async fn set_services(State(s): State<SharedState>, user: AuthUser, Json(req): Json<ServiceSettings>) -> ApiResult<Json<Services>> {
     user.require_person()?;
     user.require(Action::ManageStorage)?;
-    let url = if req.send_url.trim().is_empty() { share::DEFAULT_SEND.to_string() } else { share::service_url(&req.send_url)? };
-    share::send_limits(&url).await?;
-    s.db.set_setting(SEND_URL_SETTING, &url).await?;
-    audit(&s, &user, "share.service.changed", Some(&url)).await;
+    let send = match req.send_url.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(share::DEFAULT_SEND.to_string()),
+        Some(u) => Some(share::service_url(u)?),
+    };
+    let page = match req.page_url.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(links::DEFAULT_PAGE.to_string()),
+        Some(u) => Some(links::page_url(u)?),
+    };
+    if let Some(url) = send {
+        share::send_limits(&url).await?;
+        s.db.set_setting(SEND_URL_SETTING, &url).await?;
+        audit(&s, &user, "share.service.changed", Some(&url)).await;
+    }
+    if let Some(url) = page {
+        s.db.set_setting(PAGE_URL_SETTING, &url).await?;
+        audit(&s, &user, "share.page.changed", Some(&url)).await;
+    }
     services(State(s), user).await
 }
 
@@ -125,20 +178,22 @@ pub async fn set_services(State(s): State<SharedState>, user: AuthUser, Json(req
 #[derive(Deserialize)]
 pub struct NewLink {
     file_id: String,
-    /// `send` (default) or `tempsh`.
+    /// `pc` (default: served by this computer) or `send`.
     #[serde(default)]
     provider: Option<String>,
-    /// Send only; temp.sh always keeps files for 3 days.
+    /// How long the link works. For links from this PC, 0 means for good.
     #[serde(default)]
     expires_secs: Option<u64>,
+    /// How many downloads it allows. Links from this PC: none means no limit.
     #[serde(default)]
     downloads: Option<u32>,
     #[serde(default)]
     password: Option<String>,
 }
 
-/// `POST /shares`: uploads a file or folder and makes a link to it. Answers
-/// at once; the link appears when the upload finishes.
+/// `POST /shares`: makes a link to a file or folder. A link from this PC to a
+/// file works at once (201); otherwise this answers at once (202) and the
+/// link appears when the folder is packed or the upload finishes.
 pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Json<NewLink>) -> ApiResult<(StatusCode, Json<Share>)> {
     user.require(Action::Read)?;
     user.require(Action::Write)?;
@@ -150,37 +205,60 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
         return Err(NexusError::invalid("This file is empty").into());
     }
 
-    let tempsh = match req.provider.as_deref().unwrap_or("send") {
+    let pc = match req.provider.as_deref().unwrap_or("pc") {
+        "pc" => true,
         "send" => false,
-        "tempsh" => true,
-        _ => return Err(NexusError::invalid("Choose Send or temp.sh").into()),
+        "tempsh" => return Err(NexusError::invalid("temp.sh links are no longer offered. Share from this PC or with Send.").into()),
+        _ => return Err(NexusError::invalid("Choose a link from this PC or Send").into()),
     };
     let password = req.password.filter(|p| !p.is_empty());
-    let (service, expires_secs, downloads) = if tempsh {
-        if password.is_some() {
-            return Err(NexusError::invalid("temp.sh links cannot have a password").into());
+    if password.as_ref().is_some_and(|p| p.len() > 256) {
+        return Err(NexusError::invalid("The password is too long").into());
+    }
+    let (service, expires_at, expires_secs, downloads) = if pc {
+        if let Some(problem) = pc_problem(&s) {
+            return Err(NexusError::invalid(problem).into());
         }
-        if file.size as u64 > share::TEMPSH_MAX_SIZE {
-            return Err(NexusError::invalid("This is larger than temp.sh accepts (4 GB)").into());
-        }
-        (share::TEMPSH.to_string(), share::TEMPSH_EXPIRE_SECS, None)
+        let expires_at = match req.expires_secs.unwrap_or(7 * 86_400) {
+            0 => links::NEVER,
+            secs => now_ms() + secs.clamp(60, 10 * 365 * 86_400) as i64 * 1000,
+        };
+        (page_url(&s).await, expires_at, 0, req.downloads.map(|n| n.clamp(1, 10_000)))
     } else {
         let url = send_url(&s).await;
         let limits = share::send_limits(&url).await?;
         if file.size as u64 > limits.max_file_size {
             return Err(NexusError::invalid(format!("This is larger than the Send service accepts ({})", human_size(limits.max_file_size))).into());
         }
-        if password.as_ref().is_some_and(|p| p.len() > 256) {
-            return Err(NexusError::invalid("The password is too long").into());
-        }
         let expires = req.expires_secs.unwrap_or(86_400).clamp(60, limits.max_expire_seconds);
         let downloads = req.downloads.unwrap_or(1).clamp(1, limits.max_downloads.max(1));
-        (url, expires, Some(downloads))
+        (url, now_ms() + expires as i64 * 1000, expires, Some(downloads))
     };
 
     let name = if file.is_dir { format!("{}.zip", file.filename) } else { file.filename.clone() };
-    let service_name = if tempsh { "temp.sh" } else { "Send" };
-    let job = s.jobs.add("share", format!("Share {name}"), format!("This computer → {service_name}"), user.username.clone());
+    // Links from this PC: a random token in the link, and the password's hash.
+    let pc_secrets = if pc {
+        let token = share::b64(&share::random::<32>()?);
+        let hash = match &password {
+            Some(p) => {
+                let p = p.clone();
+                Some(tokio::task::spawn_blocking(move || nexus_security::hash_password(&p)).await.map_err(NexusError::internal)??)
+            }
+            None => None,
+        };
+        Some((token, hash))
+    } else {
+        None
+    };
+    // Send uploads, and folders (packed first), run as a job.
+    let job = (!pc || file.is_dir).then(|| {
+        let (title, route) = if pc {
+            (format!("Prepare a link to {name}"), "Packing the folder on this computer".to_string())
+        } else {
+            (format!("Share {name}"), "This computer → Send".to_string())
+        };
+        s.jobs.add("share", title, route, user.username.clone())
+    });
     let record = s
         .db
         .create_share(&NewShare {
@@ -189,21 +267,47 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
             name: &name,
             is_dir: file.is_dir,
             size: file.size,
-            provider: if tempsh { "tempsh" } else { "send" },
+            provider: if pc { "pc" } else { "send" },
             service: &service,
-            expires_at: now_ms() + expires_secs as i64 * 1000,
+            expires_at,
             downloads: downloads.map(i64::from),
             has_password: password.is_some(),
-            job_id: &job.id,
+            job_id: job.as_ref().map(|j| j.id.as_str()),
             owner_key: &user.owner_key(),
             created_by: &user.username,
         })
         .await?;
 
+    let pc_url = match &pc_secrets {
+        Some((token, hash)) => {
+            s.db.set_share_secrets(&record.id, &links::token_hash(token), hash.as_deref()).await?;
+            let node = nexus_network::key_string(&s.net.p2p.id());
+            Some(links::link_url(&service, &node, &record.id, token, s.net.p2p.own_relay().as_deref()))
+        }
+        None => None,
+    };
+    let Some(job) = job else {
+        // A file from this PC: the link works now.
+        let url = pc_url.expect("a link from this PC has its address");
+        s.db.share_ready(&record.id, &url, None, None, file.size).await?;
+        audit(&s, &user, "share.created", Some(&format!("{} from this PC", record.name))).await;
+        return Ok((StatusCode::CREATED, Json(s.db.get_share(&record.id).await?)));
+    };
+
+    let service_name = if pc { "this PC" } else { "Send" };
     let state = s.clone();
     let share = record.clone();
     tokio::spawn(async move {
-        let run = Run { s: &state, job: &job, share: &share, file: &file, expires_secs, downloads, password: password.as_deref() };
+        let run = Run {
+            s: &state,
+            job: &job,
+            share: &share,
+            file: &file,
+            expires_secs,
+            downloads,
+            password: password.as_deref(),
+            pc_url: pc_url.as_deref(),
+        };
         let result = run.go().await;
         let (status, error) = match &result {
             Ok(()) => ("active", None),
@@ -250,6 +354,8 @@ struct Run<'a> {
     expires_secs: u64,
     downloads: Option<u32>,
     password: Option<&'a str>,
+    /// A link from this PC: the folder's zip is kept and served from here.
+    pc_url: Option<&'a str>,
 }
 
 /// A zip file made for a folder, removed when dropped.
@@ -289,14 +395,26 @@ impl Run<'_> {
             i.current = Some(self.share.name.clone());
         });
 
-        let watch = Arc::new(JobWatch(self.job.clone()));
-        let (url, remote_id, owner_token) = if self.share.provider == "tempsh" {
-            if size > share::TEMPSH_MAX_SIZE {
-                return Err(NexusError::invalid("This is larger than temp.sh accepts (4 GB)"));
+        if let Some(url) = self.pc_url {
+            // Kept beside the node's data for as long as the link lasts.
+            let dir = self.s.data_dir.join("links");
+            tokio::fs::create_dir_all(&dir).await?;
+            let keep = dir.join(format!("{}.zip", self.share.id));
+            tokio::fs::rename(&path, &keep).await?;
+            if self.s.db.get_share(&self.share.id).await.is_err() {
+                // Taken down while it was being packed.
+                let _ = tokio::fs::remove_file(&keep).await;
+                return Err(NexusError::Unavailable("Cancelled".into()));
             }
-            let link = share::tempsh_upload(&path, size, &self.share.name, &mime, watch).await?;
-            (link, None, None)
-        } else {
+            self.s.db.set_share_local_path(&self.share.id, Some(&keep.to_string_lossy())).await?;
+            self.s.db.share_ready(&self.share.id, url, None, None, size as i64).await?;
+            self.job.set_bytes(size);
+            self.job.update(|i| i.files_done = 1);
+            return Ok(());
+        }
+
+        let watch = Arc::new(JobWatch(self.job.clone()));
+        let (url, remote_id, owner_token) = {
             let file = SendFile {
                 path: &path,
                 size,
@@ -408,6 +526,9 @@ pub async fn remove(State(s): State<SharedState>, user: AuthUser, Path(id): Path
     {
         share::send_delete(&share.service, remote, token).await?;
     }
+    if let Some(path) = &share.local_path {
+        let _ = tokio::fs::remove_file(path).await;
+    }
     s.db.forget_share(&id).await?;
     audit(&s, &user, "share.deleted", Some(&share.name)).await;
     Ok(StatusCode::NO_CONTENT)
@@ -438,7 +559,8 @@ pub async fn refresh(State(s): State<SharedState>, user: AuthUser) -> ApiResult<
 }
 
 /// At start-up: uploads cut off by a restart failed. Every hour: links whose
-/// time ran out are marked expired.
+/// time ran out are marked expired, and folder zips kept for links that no
+/// longer work are removed.
 pub fn spawn(s: SharedState) {
     tokio::spawn(async move {
         if let Err(e) = s.db.fail_unfinished_shares().await {
@@ -448,6 +570,10 @@ pub fn spawn(s: SharedState) {
         loop {
             tick.tick().await;
             let _ = s.db.expire_shares().await;
+            for (id, path) in s.db.stale_share_files().await.unwrap_or_default() {
+                let _ = tokio::fs::remove_file(&path).await;
+                let _ = s.db.set_share_local_path(&id, None).await;
+            }
         }
     });
 }

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared with HearthDrive</title>
+<meta name="description" content="Download a file someone shared from their own computer with HearthDrive.">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23B4431B' fill-rule='evenodd' d='M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #1C1714; --ink-soft: #3A312B; --stone: #736558; --paper: #FBF7F0; --sand: #F3ECE2;
+    --line: #E2D8CB; --accent: #B4431B; --accent-hover: #8E3411; --on-accent: #FBF7F0; --focus: #E4622E;
+    --bad: #A3261B;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #F4EEE6; --ink-soft: #D9D0C6; --stone: #B3A597; --paper: #14100E; --sand: #201A16;
+      --line: #352C26; --accent: #F08A5D; --accent-hover: #F4A27E; --on-accent: #14100E; --bad: #F2867A;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    background: var(--paper); color: var(--ink); font: 17px/1.5 var(--sans);
+  }
+  header, footer { padding: 20px 16px; max-width: 560px; width: 100%; margin: 0 auto; }
+  .brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 650; }
+  .brand svg { width: 22px; height: 22px; fill: var(--accent); }
+  main { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px 32px; }
+  .card {
+    width: 100%; max-width: 560px; background: var(--sand); border: 1px solid var(--line);
+    border-radius: 14px; padding: 28px 24px;
+  }
+  h1 { font-size: 1.35rem; line-height: 1.3; margin: 0 0 6px; overflow-wrap: anywhere; }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--stone); font-size: 0.94rem; }
+  .bad { color: var(--bad); }
+  .file { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+  .file svg { flex: none; width: 40px; height: 40px; stroke: var(--accent); fill: none; stroke-width: 1.6; }
+  button, .button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 9px; padding: 11px 20px; cursor: pointer;
+    background: var(--accent); color: var(--on-accent); min-height: 44px;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.quiet { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  input {
+    font: inherit; width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); min-height: 44px; margin: 6px 0 12px;
+  }
+  label { font-weight: 600; font-size: 0.94rem; }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 14px 0 8px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .spin {
+    width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent);
+    display: inline-block; vertical-align: -3px; margin-right: 8px; animation: s 0.8s linear infinite;
+  }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } .bar > div { transition: none; } }
+  [hidden] { display: none !important; }
+  footer { color: var(--stone); font-size: 0.86rem; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="https://mohdjey123.github.io/hearthdrive/" rel="noreferrer">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path fill-rule="evenodd" d="M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z"/></svg>
+    HearthDrive
+  </a>
+</header>
+
+<main>
+  <section class="card" aria-live="polite">
+    <div id="connecting">
+      <h1><span class="spin" aria-hidden="true"></span>Connecting to the computer…</h1>
+      <p class="muted">The file comes straight from the computer it is on, through an encrypted connection. This can take a few seconds.</p>
+    </div>
+
+    <form id="password" hidden>
+      <h1>This link needs a password</h1>
+      <p class="muted">Ask the person who sent it.</p>
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="off" required>
+      <p class="bad" id="pw-error" hidden></p>
+      <button type="submit" id="pw-go">Continue</button>
+    </form>
+
+    <div id="ready" hidden>
+      <div class="file">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+        <div>
+          <h1 id="name"></h1>
+          <div class="muted" id="facts"></div>
+        </div>
+      </div>
+      <button id="download">Download</button>
+      <p class="muted" id="until" style="margin-top:14px" hidden></p>
+    </div>
+
+    <div id="progress" hidden>
+      <h1 id="p-title">Downloading…</h1>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="bar"><div></div></div>
+      <p class="muted" id="p-text"></p>
+      <p class="muted">Keep this page open until it finishes.</p>
+    </div>
+
+    <div id="done" hidden>
+      <h1>Downloaded</h1>
+      <p class="muted" id="done-text"></p>
+      <button class="quiet" id="again">Download again</button>
+    </div>
+
+    <div id="failed" hidden>
+      <h1>That did not work</h1>
+      <p id="error"></p>
+      <div class="row">
+        <button id="resume" hidden>Continue the download</button>
+        <button class="quiet" id="retry">Try again</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Shared from someone's own computer with <a href="https://mohdjey123.github.io/hearthdrive/" rel="noreferrer">HearthDrive</a>.
+  Nothing was uploaded anywhere: the file is sent only while you download it, and only you and that computer can read it.
+</footer>
+
+<script type="module" src="link.js"></script>
+</body>
+</html>

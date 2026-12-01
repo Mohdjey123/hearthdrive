@@ -516,10 +516,14 @@ export interface ShareLink {
   name: string
   is_dir: boolean
   size: number
-  /** `send` is end-to-end encrypted; `tempsh` is not. */
-  provider: 'send' | 'tempsh'
+  /**
+   * `pc`: served by the computer itself, nothing uploaded. `send`: an
+   * encrypted copy on a Send service. `tempsh`: links made before 0.1.23.
+   */
+  provider: 'pc' | 'send' | 'tempsh'
+  /** The Send service, or the page a link from this PC opens. */
   service: string
-  /** The full link, key included; set once the upload finished. */
+  /** The full link, key included; set once it works. */
   url: string | null
   expires_at: number
   downloads: number | null
@@ -538,8 +542,13 @@ export interface ShareServices {
   send_url: string
   send: { MAX_FILE_SIZE: number; MAX_DOWNLOADS: number; MAX_EXPIRE_SECONDS: number } | null
   send_error: string | null
-  tempsh_max_size: number
-  tempsh_expire_secs: number
+  /** The page links from this PC open, and the one used when none is set. */
+  page_url: string
+  default_page_url: string
+  /** Why links from this PC cannot work right now. */
+  pc_problem: string | null
+  /** Downloads go through the public relays, which are slow (about 1 Mbit/s). */
+  pc_public_relay: boolean
   can_configure: boolean
 }
 
@@ -1035,7 +1044,8 @@ function createFileApi(prefix: string) {
     },
     shares: () => r<ShareLink[]>('GET', '/shares'),
     refreshShares: () => r<ShareLink[]>('POST', '/shares/refresh'),
-    createShare: (b: { file_id: string; provider: 'send' | 'tempsh'; expires_secs?: number; downloads?: number; password?: string }) =>
+    /** `expires_secs: 0` (links from this PC): for good. No `downloads`: no limit. */
+    createShare: (b: { file_id: string; provider: 'pc' | 'send'; expires_secs?: number; downloads?: number; password?: string }) =>
       r<ShareLink>('POST', '/shares', b),
     deleteShare: (id: string) => r<void>('DELETE', `/shares/${id}`),
     sharedWithMe: () => r<SharedWithMe[]>('GET', '/shared-folders/mine'),
@@ -1043,7 +1053,8 @@ function createFileApi(prefix: string) {
     addComment: (id: string, body: string) => r<FileComment>('POST', `/files/${id}/comments`, { body }),
     deleteComment: (id: string, comment: string) => r<void>('DELETE', `/files/${id}/comments/${comment}`),
     shareServices: () => r<ShareServices>('GET', '/shares/services'),
-    setShareServices: (send_url: string) => r<ShareServices>('PUT', '/shares/services', { send_url }),
+    /** Empty restores the default; a field left out stays as it is. */
+    setShareServices: (b: { send_url?: string; page_url?: string }) => r<ShareServices>('PUT', '/shares/services', b),
   }
 }
 

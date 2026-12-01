@@ -93,6 +93,8 @@ pub fn spawn_server(state: SharedState, app: Router) {
             let (state, app) = (state.clone(), app.clone());
             tokio::spawn(async move {
                 match incoming.await {
+                    // Browsers opening a "Link from this PC" speak their own protocol.
+                    Ok(conn) if conn.alpn() == crate::links::LINK_ALPN => crate::links::serve(state, conn).await,
                     Ok(conn) => serve_connection(state, app, conn).await,
                     Err(e) => tracing::debug!(error = %e, "incoming peer connection failed"),
                 }

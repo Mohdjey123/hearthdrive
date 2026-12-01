@@ -197,8 +197,36 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The download page links from this PC open, as a zip for people who
+  # host their own copy (Sharing → Link settings).
+  link-page:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build the link page
+        run: |
+          scripts/build-link-page.sh dist/link-page
+          mkdir -p out
+          (cd dist/link-page && zip -r ../../out/hearthdrive-link-page.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: link-page
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [prepare, windows, android]
+    needs: [prepare, windows, android, link-page]
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 30

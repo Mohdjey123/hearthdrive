@@ -9,7 +9,7 @@ import { UploadLinksSection } from '../components/UploadLinks'
 import { useResource } from '../hooks/useResource'
 import { formatBytes, formatRelative } from '../lib/format'
 import { copyText } from '../components/Pairing'
-import { hostOf, passOn } from '../components/ShareDialog'
+import { hostOf, neverExpires, passOn } from '../components/ShareDialog'
 import { toast, toastError } from '../components/Toasts'
 import { Badge, Button, EmptyState, ErrorNote, Field, IconButton, Input, Modal, PageHeader, ProgressBar, Spinner } from '../components/ui'
 
@@ -21,7 +21,7 @@ interface Source {
 
 function StatusBadge({ link }: { link: ShareLink }) {
   switch (link.status) {
-    case 'uploading': return <Badge tone="accent">Uploading</Badge>
+    case 'uploading': return <Badge tone="accent">{link.provider === 'pc' ? 'Preparing' : 'Uploading'}</Badge>
     case 'active': return <Badge tone="accent">Active</Badge>
     case 'expired': return <Badge>Expired</Badge>
     case 'failed': return <Badge tone="danger">Failed</Badge>
@@ -30,23 +30,28 @@ function StatusBadge({ link }: { link: ShareLink }) {
 
 function describe(link: ShareLink) {
   const parts: string[] = []
-  if (link.status === 'active') parts.push(`expires ${formatRelative(link.expires_at)}`)
-  if (link.provider === 'send' && link.downloads != null && link.status !== 'failed') {
-    parts.push(`${link.downloaded} of ${link.downloads} download${link.downloads === 1 ? '' : 's'}`)
+  if (link.status === 'active') parts.push(neverExpires(link) ? 'until taken down' : `expires ${formatRelative(link.expires_at)}`)
+  if (link.provider !== 'tempsh' && link.status !== 'failed') {
+    if (link.downloads != null) parts.push(`${link.downloaded} of ${link.downloads} download${link.downloads === 1 ? '' : 's'}`)
+    else if (link.downloaded) parts.push(`${link.downloaded} download${link.downloaded === 1 ? '' : 's'}`)
   }
   if (link.size) parts.push(formatBytes(link.size))
-  parts.push(link.provider === 'send' ? `Send · ${hostOf(link.service)}` : 'temp.sh, not encrypted')
+  parts.push(
+    link.provider === 'pc' ? 'from this computer, while it is on'
+      : link.provider === 'send' ? `Send · ${hostOf(link.service)}`
+      : 'temp.sh, not encrypted',
+  )
   parts.push(`by ${link.created_by} ${formatRelative(link.created_at)}`)
   return parts.join(' · ')
 }
 
 function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) {
   const pct = link.bytes_total ? (link.bytes_done ?? 0) / link.bytes_total : 0
-  const Icon = link.provider === 'send' ? ShieldCheck : ShieldAlert
+  const Icon = link.provider === 'pc' ? Monitor : link.provider === 'send' ? ShieldCheck : ShieldAlert
   return (
     <li className="px-4 py-3 md:px-5">
       <div className="flex items-center gap-3">
-        <Icon className={link.provider === 'send' ? 'size-4 shrink-0 text-accent' : 'size-4 shrink-0 text-warn'} />
+        <Icon className={link.provider === 'tempsh' ? 'size-4 shrink-0 text-warn' : 'size-4 shrink-0 text-accent'} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{link.name}</span>
@@ -105,7 +110,7 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
     setBusy(true)
     try {
       await fapi.deleteShare(removing.id)
-      toast(removing.status === 'active' && removing.provider === 'send' ? `Took down ${removing.name}` : `Removed ${removing.name}`)
+      toast(removing.status === 'active' && removing.provider !== 'tempsh' ? `Took down ${removing.name}` : `Removed ${removing.name}`)
       setRemoving(null)
       void load()
     } catch (e) {
@@ -145,12 +150,14 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
           </>
         }
       >
-        {removing?.status === 'active' && removing.provider === 'send' ? (
+        {removing?.status === 'active' && removing.provider === 'pc' ? (
+          <p>The link stops working at once and <span className="font-medium">{removing.name}</span> can no longer be downloaded with it. Your own copy stays where it is.</p>
+        ) : removing?.status === 'active' && removing.provider === 'send' ? (
           <p>The file is deleted from {hostOf(removing.service)} and <span className="font-medium">{removing.name}</span> can no longer be downloaded. Your own copy stays where it is.</p>
         ) : removing?.status === 'active' ? (
           <p>temp.sh cannot delete files early: the link keeps working until it expires. It is only removed from this list.</p>
         ) : removing?.status === 'uploading' ? (
-          <p>The upload is stopped.</p>
+          <p>{removing.provider === 'pc' ? 'Packing the folder is stopped.' : 'The upload is stopped.'}</p>
         ) : (
           <p><span className="font-medium">{removing?.name}</span> is removed from the list.</p>
         )}
@@ -265,48 +272,78 @@ function SharedFolders({ version }: { version: number }) {
   )
 }
 
+const PAGE_DOWNLOAD = 'https://github.com/Mohdjey123/hearthdrive/releases/latest'
+
 function ServiceSettings() {
   const services = useResource(() => api.shareServices(), [])
   const [open, setOpen] = useState(false)
-  const [url, setUrl] = useState('')
+  const [page, setPage] = useState('')
+  const [send, setSend] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   if (!services.data?.can_configure) return null
-  const save = async (value: string) => {
+  const data = services.data
+  const save = async (b: { send_url?: string; page_url?: string }) => {
     setBusy(true)
     setError('')
     try {
-      await api.setShareServices(value)
+      const saved = await api.setShareServices(b)
       services.reload()
+      setPage(saved.page_url)
+      setSend(saved.send_url)
       setOpen(false)
-      toast('Send service saved')
+      toast('Link settings saved')
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
+  const changed: { send_url?: string; page_url?: string } = {}
+  if (page.trim() !== data.page_url) changed.page_url = page
+  if (send.trim() !== data.send_url) changed.send_url = send
   return (
     <>
-      <Button size="sm" icon={<Settings2 className="size-3.5" />} onClick={() => { setUrl(services.data!.send_url); setOpen(true) }}>
-        Send service
+      <Button size="sm" icon={<Settings2 className="size-3.5" />} onClick={() => { setPage(data.page_url); setSend(data.send_url); setError(''); setOpen(true) }}>
+        Link settings
       </Button>
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="Send service"
+        title="Link settings"
         footer={
           <>
-            <Button variant="ghost" disabled={busy} onClick={() => void save('')}>Use the default</Button>
-            <Button variant="primary" loading={busy} onClick={() => void save(url)}>Save</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="primary" loading={busy} disabled={Object.keys(changed).length === 0} onClick={() => void save(changed)}>Save</Button>
           </>
         }
       >
-        <div className="space-y-3">
-          <Field label="Address" hint="Any service running Send (github.com/timvisee/send), including one you host yourself.">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://send.vis.ee" />
-          </Field>
-          <p className="text-[12px] text-subtle">Files are encrypted before they are uploaded, so the service never sees what they contain.</p>
+        <div className="space-y-5">
+          <div className="space-y-2">
+            <Field
+              label="Download page for links from this computer"
+              hint="The page a link opens. It only runs the download in the browser: files never pass through it, and the key after the # is never sent to it."
+            >
+              <Input value={page} onChange={(e) => setPage(e.target.value)} placeholder={data.default_page_url} />
+            </Field>
+            <p className="text-[12px] text-subtle">
+              To host your own copy, upload the files in hearthdrive-link-page.zip (from the{' '}
+              <a className="text-accent underline" href={PAGE_DOWNLOAD} target="_blank" rel="noreferrer">latest release</a>) to any
+              HTTPS web host, such as your own GitHub Pages, and enter its address here. Links made earlier keep their page.
+            </p>
+            {page.trim() !== data.default_page_url && (
+              <Button size="sm" variant="ghost" onClick={() => setPage(data.default_page_url)}>Use HearthDrive's page</Button>
+            )}
+          </div>
+          <div className="space-y-2">
+            <Field label="Send service" hint="Any service running Send (github.com/timvisee/send), including one you host yourself.">
+              <Input value={send} onChange={(e) => setSend(e.target.value)} placeholder="https://send.vis.ee" />
+            </Field>
+            <p className="text-[12px] text-subtle">Files are encrypted before they are uploaded, so the service never sees what they contain.</p>
+            {send.trim() !== 'https://send.vis.ee' && (
+              <Button size="sm" variant="ghost" onClick={() => setSend('https://send.vis.ee')}>Use the default</Button>
+            )}
+          </div>
           {error && <ErrorNote>{error}</ErrorNote>}
         </div>
       </Modal>
@@ -350,8 +387,9 @@ export function Shares() {
         <div className="space-y-6">
           {sources.map((s) => <SourceLinks key={s.id} source={s} showName={sources.length > 1} />)}
           <p className="text-[12px] text-subtle">
-            To make a link, select a file or folder in Files and choose Share. Links made with Send are encrypted on the
-            computer holding the file; the key is part of the link and never reaches the service.
+            To make a link, select a file or folder in Files and choose Share. A link from a computer uploads nothing: the
+            computer sends the file itself, through an encrypted connection, while it is on. Links made with Send are encrypted
+            on the computer first; the key is part of the link and never reaches the service.
           </p>
         </div>
       )}
