@@ -253,7 +253,9 @@ impl Database {
         let files = q.build_query_as::<FileEntry>().fetch_all(&self.pool).await?;
         let mut out = Vec::with_capacity(files.len());
         for f in files {
-            let body = sqlx::query_scalar::<_, String>("SELECT body FROM doc_text WHERE file_id = ?")
+            let body = sqlx::query_scalar::<_, String>(
+                "SELECT body FROM doc_text WHERE rowid = (SELECT row FROM doc_text_rows WHERE file_id = ?)",
+            )
                 .bind(&f.id)
                 .fetch_optional(&self.pool)
                 .await?
@@ -296,12 +298,28 @@ impl Database {
         error: Option<&str>,
         at: i64,
     ) -> Result<()> {
+        // Text is found through doc_text_rows: doc_text's file_id is not
+        // indexed, so looking it up there reads every document's text. The
+        // first statement writes, so the transaction waits for the write
+        // lock instead of failing when another write lands in between.
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM doc_text WHERE file_id = ?").bind(&file.id).execute(&mut *tx).await?;
+        let old = sqlx::query_scalar::<_, i64>("DELETE FROM doc_text_rows WHERE file_id = ? RETURNING row")
+            .bind(&file.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(row) = old {
+            sqlx::query("DELETE FROM doc_text WHERE rowid = ?").bind(row).execute(&mut *tx).await?;
+        }
         if !text.trim().is_empty() {
-            sqlx::query("INSERT INTO doc_text (file_id, body) VALUES (?, ?)")
+            let row = sqlx::query("INSERT INTO doc_text (file_id, body) VALUES (?, ?)")
                 .bind(&file.id)
                 .bind(text)
+                .execute(&mut *tx)
+                .await?
+                .last_insert_rowid();
+            sqlx::query("INSERT INTO doc_text_rows (file_id, row) VALUES (?, ?)")
+                .bind(&file.id)
+                .bind(row)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -331,7 +349,8 @@ impl Database {
     /// The start of a document's text, for showing where a search matched.
     pub async fn doc_snippet(&self, file_id: &str, query: &str) -> Result<Option<String>> {
         Ok(sqlx::query_scalar::<_, String>(
-            "SELECT snippet(doc_text, 1, '[', ']', ' … ', 24) FROM doc_text WHERE doc_text MATCH ? AND file_id = ?",
+            "SELECT snippet(doc_text, 1, '[', ']', ' … ', 24) FROM doc_text WHERE doc_text MATCH ? \
+             AND rowid = (SELECT row FROM doc_text_rows WHERE file_id = ?)",
         )
         .bind(crate::files::fts_query(query))
         .bind(file_id)
@@ -409,5 +428,67 @@ impl Database {
         }
         q.push(" GROUP BY tag COLLATE NOCASE ORDER BY files DESC, tag LIMIT 500");
         Ok(q.build_query_as::<TagCount>().fetch_all(&self.pool).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Database;
+
+    async fn count(db: &Database, sql: &'static str) -> i64 {
+        sqlx::query_scalar::<_, i64>(sql).fetch_one(db.pool()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn document_text_is_replaced_and_removed_by_file() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO storage_roots (id, device_id, name, absolute_path, root_type, created_at) \
+             VALUES ('r', 'd', 'Root', 'C:/root', 'existing', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        for id in ["a", "b"] {
+            sqlx::query(
+                "INSERT INTO files (id, root_id, relative_path, parent_path, filename, extension, modified_at, indexed_at) \
+                 VALUES (?, 'r', ?, '', ?, 'pdf', 1, 0)",
+            )
+            .bind(id)
+            .bind(format!("{id}.pdf"))
+            .bind(format!("{id}.pdf"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        sqlx::query("PRAGMA foreign_keys = ON").execute(db.pool()).await.unwrap();
+        let a = db.get_file("a").await.unwrap();
+        let b = db.get_file("b").await.unwrap();
+
+        db.save_doc_text(&a, "pdf", "quarterly numbers", None, 1).await.unwrap();
+        db.save_doc_text(&b, "pdf", "holiday plans", None, 1).await.unwrap();
+        assert!(db.doc_snippet("a", "quarterly").await.unwrap().is_some());
+        assert!(db.doc_snippet("b", "quarterly").await.unwrap().is_none());
+
+        // Reading a file again replaces its text.
+        db.save_doc_text(&a, "pdf", "annual report", None, 2).await.unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text WHERE file_id = 'a'").await, 1);
+        assert!(db.doc_snippet("a", "quarterly").await.unwrap().is_none());
+        assert!(db.doc_snippet("a", "annual").await.unwrap().is_some());
+        let todo = db.doc_meta_todo(10).await.unwrap();
+        assert!(todo.iter().any(|(f, body)| f.id == "a" && body == "annual report"));
+
+        // No text leaves nothing behind.
+        db.save_doc_text(&a, "none", "  ", None, 3).await.unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text WHERE file_id = 'a'").await, 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text_rows WHERE file_id = 'a'").await, 0);
+
+        // Removing a file removes its text, and only its text.
+        db.save_doc_text(&a, "pdf", "annual report", None, 4).await.unwrap();
+        sqlx::query("DELETE FROM files WHERE id = 'a'").execute(db.pool()).await.unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text WHERE file_id = 'a'").await, 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text_rows").await, 1);
+        assert!(db.doc_snippet("b", "holiday").await.unwrap().is_some());
     }
 }
