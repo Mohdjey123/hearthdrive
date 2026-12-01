@@ -77,7 +77,10 @@ impl HealthControl {
 /// changed since it was indexed (then it was edited, not damaged).
 fn rehash(path: &std::path::Path, size: i64, modified_at: Option<i64>) -> std::io::Result<Option<String>> {
     let meta = std::fs::metadata(path)?;
-    if meta.len() as i64 != size || meta.modified().ok().and_then(system_time_ms) != modified_at {
+    if meta.len() as i64 != size
+        || meta.modified().ok().and_then(system_time_ms) != modified_at
+        || nexus_storage::paths::is_cloud_only(&meta)
+    {
         return Ok(None);
     }
     let mut hasher = blake3::Hasher::new();

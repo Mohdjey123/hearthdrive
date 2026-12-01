@@ -945,6 +945,15 @@ export function onUnauthorized(handler: () => void) {
 
 export const absoluteUrl = (path: string) => conn.baseUrl + path
 
+/** A request that still goes out while the page is closing; its answer is not read. */
+function farewell(method: string, path: string): void {
+  const headers: Record<string, string> = {}
+  if (conn.token) headers.Authorization = `Bearer ${conn.token}`
+  try {
+    void fetch(`${conn.baseUrl}/api/v1${path}`, { method, headers, keepalive: true }).catch(() => {})
+  } catch { /* the page is going away anyway */ }
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   if (conn.token) headers.Authorization = `Bearer ${conn.token}`
@@ -1630,6 +1639,8 @@ export const terminalApi = (deviceId: string) => {
     input: (id: string, text: string) => request<void>('POST', `${p}/terminal/sessions/${encodeURIComponent(id)}/input`, { text }),
     stop: (id: string) => request<void>('POST', `${p}/terminal/sessions/${encodeURIComponent(id)}/stop`),
     close: (id: string) => request<void>('DELETE', `${p}/terminal/sessions/${encodeURIComponent(id)}`),
+    /** Closes it while the window or tab is closing. */
+    closeOnExit: (id: string) => farewell('DELETE', `${p}/terminal/sessions/${encodeURIComponent(id)}`),
   }
 }
 

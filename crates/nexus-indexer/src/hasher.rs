@@ -37,9 +37,14 @@ impl Indexer {
                     let path = path_of(&base, &item.relative_path);
                     let expected = item.modified_at;
                     let outcome = tokio::task::spawn_blocking(move || {
-                        let current = std::fs::metadata(&path).ok()?.modified().ok().and_then(system_time_ms);
+                        let meta = std::fs::metadata(&path).ok()?;
+                        let current = meta.modified().ok().and_then(system_time_ms);
                         if current != expected {
                             return Some(None); // changed since indexing; the watcher will catch up
+                        }
+                        if nexus_storage::paths::is_cloud_only(&meta) {
+                            // Online only (OneDrive and the like): reading it would download it.
+                            return Some(Some(None));
                         }
                         Some(Some(hash_file(&path).ok()))
                     })

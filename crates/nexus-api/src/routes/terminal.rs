@@ -35,6 +35,9 @@ const ENABLED_SETTING: &str = "terminal_enabled";
 const MAX_SESSIONS: usize = 6;
 /// A session nobody has read from for this long is closed.
 const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
+/// An open terminal page reads at least every `WAIT`; a session not read
+/// for this long has no window showing it.
+const UNWATCHED: Duration = Duration::from_secs(2 * 60);
 /// A closed session's last output is kept this long for the app to read.
 const KEEP_CLOSED: Duration = Duration::from_secs(5 * 60);
 /// Output kept per session; older output is dropped first.
@@ -552,7 +555,22 @@ pub async fn open(State(s): State<SharedState>, user: AuthUser, body: Option<Jso
     tidy();
     let open_now = SESSIONS.lock().unwrap().values().filter(|x| x.screen.lock().unwrap().closed.is_none()).count();
     if open_now >= MAX_SESSIONS {
-        return Err(NexusError::Conflict(format!("{open_now} terminals are already open on this device. Close one first")).into());
+        // A window closed with its terminal open never says goodbye; its
+        // session would hold a place until IDLE_CLOSE. Make room with the
+        // one nobody has read from the longest, if nobody is watching it.
+        let unwatched = SESSIONS
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|x| x.screen.lock().unwrap().closed.is_none() && x.idle_for() > UNWATCHED)
+            .max_by_key(|x| x.idle_for())
+            .cloned();
+        let Some(old) = unwatched else {
+            return Err(NexusError::Conflict(format!("{open_now} terminals are already open on this device. Close one first")).into());
+        };
+        old.stop().await;
+        old.close("Closed to make room for a new terminal: nobody was watching this one.");
+        SESSIONS.lock().unwrap().remove(&old.id);
     }
     let body = body.map(|b| b.0).unwrap_or_default();
     let session = if ssh::load(&s).await.on {

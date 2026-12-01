@@ -92,7 +92,14 @@ export function Terminal({ route }: { route: Route }) {
     setLines([])
     setSession(null)
     void start()
+    // Closing the window or tab skips the cleanup below; the terminal would
+    // keep one of the device's few places for half an hour.
+    const leaving = () => {
+      if (current.current) t.closeOnExit(current.current)
+    }
+    window.addEventListener('pagehide', leaving)
     return () => {
+      window.removeEventListener('pagehide', leaving)
       generation.current++
       const id = current.current
       current.current = null

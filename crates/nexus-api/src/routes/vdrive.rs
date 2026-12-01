@@ -97,6 +97,8 @@ pub async fn set(
             .collect();
         avoid.push(s.data_dir.clone());
         check_path(&chosen, &avoid).map_err(NexusError::invalid)?;
+        // Never indexed, also if a storage location around it is added later.
+        s.indexer.ignore(chosen);
     }
     let status = s.vdrive.apply(body.enabled, path.clone()).await.map_err(NexusError::invalid)?;
     s.db.set_setting(ENABLED_SETTING, if body.enabled { "1" } else { "0" }).await?;

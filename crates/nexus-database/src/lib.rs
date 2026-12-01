@@ -73,7 +73,11 @@ impl Database {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(15));
+            .busy_timeout(Duration::from_secs(15))
+            // Each time the write-ahead log starts over it is cut back to
+            // 64 MB. The periodic checkpoint cannot shrink it while long reads
+            // run, so on a big index it otherwise stays gigabytes large.
+            .pragma("journal_size_limit", "67108864");
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
             .connect_with(options)

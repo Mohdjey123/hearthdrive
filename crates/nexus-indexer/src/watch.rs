@@ -168,6 +168,20 @@ mod tests {
     use super::collapse;
 
     #[test]
+    fn within_ignores_case_on_windows_and_needs_a_whole_folder_name() {
+        use crate::within;
+        use std::path::Path;
+        let dir = Path::new(if cfg!(windows) { r"C:\Users\me\HearthDrive" } else { "/home/me/HearthDrive" });
+        let inside = if cfg!(windows) { r"c:\users\ME\hearthdrive\My Files\a.txt" } else { "/home/me/HearthDrive/My Files/a.txt" };
+        assert!(within(Path::new(inside), dir));
+        assert!(within(dir, dir));
+        let sibling = if cfg!(windows) { r"C:\Users\me\HearthDrive2\a.txt" } else { "/home/me/HearthDrive2/a.txt" };
+        assert!(!within(Path::new(sibling), dir));
+        let parent = if cfg!(windows) { r"C:\Users\me" } else { "/home/me" };
+        assert!(!within(Path::new(parent), dir));
+    }
+
+    #[test]
     fn collapse_keeps_only_top_most_paths() {
         let out = collapse(vec!["a/b/c".into(), "a".into(), "ab".into(), "x/y".into(), "A/z".into()]);
         assert_eq!(out, vec!["a".to_string(), "ab".to_string(), "x/y".to_string()]);

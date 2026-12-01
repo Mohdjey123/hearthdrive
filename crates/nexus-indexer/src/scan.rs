@@ -75,7 +75,7 @@ fn walk(base: &Path, start: &Path, ignored: &[PathBuf], tx: &mpsc::Sender<Vec<Ne
         let path = entry.path();
         let file_type = entry.file_type();
         let Some(rel) = paths::relative_of(base, path) else { continue };
-        if paths::is_hidden_internal(&rel) || ignored.iter().any(|i| path.starts_with(i)) {
+        if paths::is_hidden_internal(&rel) || ignored.iter().any(|i| crate::within(path, i)) {
             if file_type.is_dir() {
                 it.skip_current_dir();
             }
@@ -136,7 +136,7 @@ impl Indexer {
         self.events.emit(Event::ScanStarted { root_id: root.id.clone() });
 
         let (tx, mut rx) = mpsc::channel::<Vec<NewEntry>>(4);
-        let ignored = self.ignored.clone();
+        let ignored = self.ignored_now();
         let walk_base = base.clone();
         let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_base, &ignored, &tx));
 
@@ -210,6 +210,9 @@ impl Indexer {
         let base = PathBuf::from(&root.absolute_path);
         let full = path_of(&base, &rel);
         if self.is_ignored(&full) {
+            // Indexed before it was left out (the virtual drive inside a
+            // storage location): forget it.
+            self.db.delete_subtree(&root.id, &rel).await?;
             return Ok(());
         }
         let now = now_ms();
@@ -233,7 +236,7 @@ impl Indexer {
                 self.db.upsert_entries(&root.id, &[entry_from_meta(rel.clone(), &meta)], now).await?;
                 if meta.is_dir() {
                     let (tx, mut rx) = mpsc::channel::<Vec<NewEntry>>(4);
-                    let ignored = self.ignored.clone();
+                    let ignored = self.ignored_now();
                     let (walk_base, walk_start) = (base.clone(), full.clone());
                     let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_start, &ignored, &tx));
                     while let Some(batch) = rx.recv().await {

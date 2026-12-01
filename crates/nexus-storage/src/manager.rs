@@ -67,6 +67,11 @@ pub struct StorageManager {
     system_paths: Vec<PathBuf>,
     /// Locations a root may contain but never be inside of (HearthDrive data dir).
     private_paths: Vec<PathBuf>,
+    /// One rename, move, trash or restore at a time. Windows renames an open
+    /// file, so two renames of the same file at once both succeed on disk
+    /// while only one reaches the index, and the file would lose its id
+    /// (with its tags, comments, links and versions).
+    moves: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl StorageManager {
@@ -77,6 +82,7 @@ impl StorageManager {
             device_id,
             system_paths: system_paths().into_iter().map(canonical).collect(),
             private_paths: private_paths.into_iter().map(canonical).collect(),
+            moves: Default::default(),
         }
     }
 
@@ -211,6 +217,19 @@ impl StorageManager {
         Ok((root, rel))
     }
 
+    /// Refuses a change based on where an item was before another change
+    /// moved it (two people, or two windows, renaming it at once).
+    async fn still_at(&self, file: &FileEntry) -> Result<()> {
+        let now = self.db.get_file(&file.id).await?;
+        if now.root_id != file.root_id || now.relative_path != file.relative_path {
+            return Err(NexusError::Conflict(format!(
+                "\"{}\" was just moved or renamed. Refresh and try again.",
+                file.filename
+            )));
+        }
+        Ok(())
+    }
+
     /// Renames and/or moves an entry within its root. Returns the new path.
     pub async fn rename_or_move(
         &self,
@@ -218,6 +237,8 @@ impl StorageManager {
         new_parent: Option<&str>,
         new_name: Option<&str>,
     ) -> Result<String> {
+        let _one = self.moves.lock().await;
+        self.still_at(file).await?;
         let root = self.writable_root(&file.root_id).await?;
         let parent = match new_parent {
             Some(p) => paths::normalize_relative(p)?,
@@ -265,6 +286,8 @@ impl StorageManager {
 
     /// Moves an entry into the root's trash so it can be restored later.
     pub async fn trash(&self, file: &FileEntry, user_id: Option<&str>) -> Result<DeletedFile> {
+        let _one = self.moves.lock().await;
+        self.still_at(file).await?;
         let root = self.writable_root(&file.root_id).await?;
         let source = self.resolve(&root, &file.relative_path)?;
         let trash_dir = self.internal_dir(&root, TRASH_DIR).await?;
@@ -298,6 +321,7 @@ impl StorageManager {
     /// Restores a trashed item to its original location (or a numbered
     /// sibling if that name is now taken). Returns the root and new path.
     pub async fn restore(&self, deleted_id: &str) -> Result<(StorageRoot, String)> {
+        let _one = self.moves.lock().await;
         let record = self.db.get_deleted(deleted_id).await?;
         let root = self.writable_root(&record.root_id).await?;
         let source = Path::new(&root.absolute_path)

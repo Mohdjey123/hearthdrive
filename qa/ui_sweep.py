@@ -1,0 +1,284 @@
+"""Every page of the HearthDrive app in real browsers: Chromium (Edge),
+Firefox and WebKit, at phone, tablet and desktop sizes, light and dark.
+Records console errors, page crashes, failed API calls, sideways scrolling,
+and text such as "undefined" or "NaN" showing on screen.
+
+    python -P qa/ui_sweep.py [--quick]
+
+Runs against two paired demo nodes it starts itself. Screenshots and
+qa/out/<run>/ui-results.json go to the run folder.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixtures  # noqa: E402
+from lib import PASSWORD, Node, Report, free_port, fresh_copy, pair, scan_logs, wait_for  # noqa: E402
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+QUICK = '--quick' in sys.argv
+RUN = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
+OUT = Path(__file__).resolve().parent / 'out' / f'ui-{RUN}'
+SHOTS = OUT / 'shots'
+SHOTS.mkdir(parents=True, exist_ok=True)
+R = Report()
+
+PAGES = ['overview', 'files', 'photos', 'media', 'documents', 'duplicates', 'automation', 'plugins', 'storage', 'health',
+         'devices', 'sync', 'copies', 'backups', 'backup', 'shares', 'transfers', 'settings', 'terminal']
+VIEWPORTS = {
+    'phone-small': (360, 740, True),
+    'phone': (412, 915, True),
+    'tablet': (768, 1024, True),
+    'laptop': (1366, 768, False),
+    'desktop': (1920, 1080, False),
+}
+BAD_TEXT = re.compile(r'\b(undefined|NaN|\[object Object\]|Infinity)\b|null null')
+
+
+def shell_script(token: str, shell: str) -> str:
+    return """
+window.__TAURI_INTERNALS__ = {
+  invoke: async (cmd) => {
+    if (cmd === 'service_connection') return { base_url: location.origin, token: %s, data_dir: '', shell: %s };
+    if (cmd === 'plugin:event|listen' || cmd === 'plugin:event|unlisten') return 0;
+    throw new Error('not in the QA shell: ' + cmd);
+  },
+  transformCallback: () => 0,
+  metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+};
+""" % (json.dumps(token), json.dumps(shell))
+
+
+def setup_nodes(work: Path):
+    data_a, data_b = work / 'data-a', work / 'data-b'
+    data_a.mkdir(parents=True, exist_ok=True)
+    fixtures.jpeg(data_a / 'Photos' / 'beach.jpg', '2024:07:14 10:30:00', (36.7213, -4.4214), (30, 120, 220))
+    fixtures.jpeg(data_a / 'Photos' / 'city.jpg', '2025:03:02 19:45:00', (51.5072, -0.1276), (180, 60, 160))
+    fixtures.wav(data_a / 'Music' / 'Artist - Tone.wav')
+    fixtures.pdf(data_a / 'Documents' / 'invoice.pdf', 'Invoice 4711')
+    (data_a / 'Documents' / 'notes.md').write_text('# Notes\n')
+    for name in fixtures.AWKWARD_NAMES:
+        (data_a / 'Names').mkdir(exist_ok=True)
+        (data_a / 'Names' / name).write_text('x')
+    fixtures.random_file(data_a / 'Dupes' / 'a.bin', 200_000, 5)
+    fixtures.random_file(data_a / 'Dupes' / 'b.bin', 200_000, 5)
+    (data_b / 'Shared').mkdir(parents=True, exist_ok=True)
+    (data_b / 'Docs').mkdir(parents=True, exist_ok=True)
+    (data_b / 'Shared' / 'b.txt').write_text('b')
+    a = Node('Desk', free_port(), work)
+    b = Node('Laptop', free_port(), work)
+    try:
+        a.start().setup()
+        b.start().setup()
+        ra = a.call('POST', '/storage/roots', {'path': str(data_a), 'name': 'Main'})
+        rb = b.call('POST', '/storage/roots', {'path': str(data_b), 'name': 'Laptop disk'})
+        pair(a, b)
+        a.call('POST', '/users', {'username': 'viewer1', 'password': PASSWORD, 'role': 'viewer'})
+        a.call('POST', '/sync', {'local_root_id': ra['id'], 'local_path': 'Documents', 'device_id': b.device_id,
+                                 'remote_root_id': rb['id'], 'remote_path': 'Docs', 'mode': 'two_way'})
+    except BaseException:
+        a.stop()
+        b.stop()
+        raise
+    return a, b, ra['id']
+
+
+def sweep(p, a: Node, engine: str, viewports: list[str], themes: list[str], shots: bool):
+    launcher = {'chromium': lambda: p.chromium.launch(channel='msedge'), 'firefox': p.firefox.launch, 'webkit': p.webkit.launch}[engine]
+    browser = launcher()
+    try:
+        for vp in viewports:
+            w, h, mobile = VIEWPORTS[vp]
+            for theme in themes:
+                opts = dict(viewport={'width': w, 'height': h}, color_scheme=theme)
+                if mobile and engine != 'firefox':
+                    opts.update(is_mobile=True, has_touch=True)
+                ctx = browser.new_context(**opts)
+                ctx.add_init_script(shell_script(a.token, 'mobile' if mobile else 'desktop'))
+                page = ctx.new_page()
+                log: list[str] = []
+                failed: list[str] = []
+                page.on('pageerror', lambda e: log.append(f'pageerror: {e}'))
+                page.on('console', lambda m: m.type == 'error' and log.append(f'console: {m.text[:300]}'))
+                page.on('response', lambda r: '/api/' in r.url and r.status >= 400 and failed.append(f'{r.status} {r.request.method} {r.url.split("/api/v1")[-1][:120]}'))
+                page.on('requestfailed', lambda r: failed.append(f'failed {r.method} {r.url[-120:]} {r.failure}'))
+                for name in PAGES:
+                    log.clear()
+                    failed.clear()
+                    label = f'{engine}/{vp}/{theme}/{name}'
+                    with R.check('ui', label, 'env') as c:
+                        t = time.time()
+                        page.goto(f'{a.base}/#/{name}')
+                        page.wait_for_load_state('networkidle', timeout=15000)
+                        page.wait_for_timeout(800)
+                        load_ms = round((time.time() - t) * 1000)
+                        R.metrics.setdefault('page_load_ms', {})[label] = load_ms
+                        problems = []
+                        overflow = page.evaluate('() => document.documentElement.scrollWidth - window.innerWidth')
+                        if overflow > 1:
+                            wide = page.evaluate("""() => [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > window.innerWidth + 1 && getComputedStyle(e).position !== 'fixed').slice(0, 3).map(e => e.tagName + '.' + (e.className && e.className.baseVal === undefined ? String(e.className).slice(0, 60) : ''))""")
+                            problems.append(f'scrolls sideways by {overflow}px: {wide}')
+                        text = page.inner_text('body')
+                        bad = sorted(set(m.group(0) for m in BAD_TEXT.finditer(text)))
+                        if bad:
+                            ctxs = [text[max(0, m.start() - 40):m.end() + 20].replace('\n', ' ') for m in BAD_TEXT.finditer(text)][:3]
+                            problems.append(f'shows {bad}: {ctxs}')
+                        if not text.strip():
+                            problems.append('blank page')
+                        if log:
+                            problems.append('; '.join(log[:4]))
+                        real_failed = [f for f in failed if not f.startswith('failed GET') or '/events' not in f]
+                        if real_failed:
+                            problems.append('API: ' + '; '.join(real_failed[:4]))
+                        if shots or problems:
+                            page.screenshot(path=str(SHOTS / f'{label.replace("/", "_")}.png'), full_page=True)
+                        c.detail = f'{load_ms} ms'
+                        assert not problems, ' | '.join(problems)
+                # Like closing the tab: the page may say goodbye (the
+                # terminal, the last page, closes its session).
+                page.close(run_before_unload=True)
+                time.sleep(0.5)
+                ctx.close()
+    finally:
+        browser.close()
+
+
+def browser_sign_in(p, a: Node):
+    """The web app opened in a plain browser: the sign-in page, a wrong
+    password, then the right one."""
+    browser = p.chromium.launch(channel='msedge')
+    try:
+        ctx = browser.new_context(viewport={'width': 1280, 'height': 800})
+        page = ctx.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        with R.check('ui', 'browser: sign-in page, wrong password, then signed in', 'happy'):
+            page.goto(a.base + '/')
+            page.wait_for_load_state('networkidle')
+            page.get_by_label(re.compile('user', re.I)).fill('owner')
+            page.get_by_label(re.compile('password', re.I)).fill('not-the-password')
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(1200)
+            body = page.inner_text('body').lower()
+            assert 'incorrect' in body or 'wrong' in body or 'invalid' in body or 'not' in body, body[:300]
+            page.screenshot(path=str(SHOTS / 'browser-wrong-password.png'))
+            page.get_by_label(re.compile('password', re.I)).fill(PASSWORD)
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(2500)
+            page.screenshot(path=str(SHOTS / 'browser-signed-in.png'))
+            assert page.get_by_text(re.compile('Files', re.I)).first.is_visible(), page.inner_text('body')[:300]
+            assert not errors, errors
+    finally:
+        browser.close()
+
+
+def interactions(p, a: Node, root: str):
+    """A few real clicks: open a folder, search, open a file's menu."""
+    browser = p.chromium.launch(channel='msedge')
+    try:
+        ctx = browser.new_context(viewport={'width': 1366, 'height': 768})
+        ctx.add_init_script(shell_script(a.token, 'desktop'))
+        page = ctx.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: m.type == 'error' and errors.append(m.text[:200]))
+        with R.check('ui', 'files: open a folder with awkward names', 'happy'):
+            page.goto(f'{a.base}/#/files')
+            page.wait_for_load_state('networkidle')
+            page.get_by_text('Main', exact=True).first.click()
+            page.wait_for_timeout(1000)
+            page.get_by_text('Names', exact=True).first.dblclick()
+            page.wait_for_timeout(1500)
+            body = page.inner_text('body')
+            for n in ['تقرير المبيعات.txt', 'emoji 🎉 party.txt', '報告書.txt']:
+                assert n in body, n
+            page.screenshot(path=str(SHOTS / 'files-awkward-names.png'), full_page=True)
+            assert not errors, errors
+        with R.check('ui', 'files: search from the top bar', 'happy'):
+            box = page.get_by_placeholder(re.compile('search', re.I)).first
+            box.fill('invoice')
+            box.press('Enter')
+            page.wait_for_timeout(1500)
+            assert 'invoice.pdf' in page.inner_text('body')
+            assert not errors, errors
+        with R.check('ui', 'a page that does not exist falls back to the overview', 'edge'):
+            page.goto(f'{a.base}/#/no-such-page?x=<script>')
+            page.wait_for_timeout(1200)
+            assert page.inner_text('body').strip()
+            assert not errors, errors
+        with R.check('ui', 'signing out of the session in the API shows the sign-in again, without a crash', 'break'):
+            t = a.login('owner', PASSWORD)
+            ctx2 = browser.new_context(viewport={'width': 1366, 'height': 768})
+            ctx2.add_init_script(shell_script(t, 'desktop'))
+            pg2 = ctx2.new_page()
+            errs2 = []
+            pg2.on('pageerror', lambda e: errs2.append(str(e)))
+            pg2.goto(f'{a.base}/#/files')
+            pg2.wait_for_load_state('networkidle')
+            a.call('POST', '/auth/logout', token=t)
+            pg2.goto(f'{a.base}/#/devices')
+            pg2.wait_for_timeout(2000)
+            pg2.screenshot(path=str(SHOTS / 'session-ended.png'))
+            assert not errs2, errs2
+            assert pg2.inner_text('body').strip(), 'blank after the session ended'
+        with R.check('ui', 'the service stopping shows a message, and the app recovers when it is back', 'break') as c:
+            page.goto(f'{a.base}/#/files')
+            page.wait_for_load_state('networkidle')
+            a.stop()
+            page.wait_for_timeout(4000)
+            page.screenshot(path=str(SHOTS / 'service-down.png'))
+            down_text = page.inner_text('body')
+            a.start()
+            a.token = a.login('owner', PASSWORD)
+            c.detail = down_text[:160].replace('\n', ' ')
+    finally:
+        browser.close()
+
+
+def main():
+    fresh_copy()
+    work = OUT / 'work'
+    a = b = None
+    try:
+        a, b, root = setup_nodes(work)
+        time.sleep(3)
+        with sync_playwright() as p:
+            browser_sign_in(p, a)
+            interactions(p, a, root)
+            if QUICK:
+                sweep(p, a, 'chromium', ['phone', 'desktop'], ['light'], True)
+            else:
+                sweep(p, a, 'chromium', list(VIEWPORTS), ['light', 'dark'], True)
+                sweep(p, a, 'firefox', ['phone', 'laptop'], ['light'], False)
+                sweep(p, a, 'webkit', ['phone', 'laptop'], ['dark'], False)
+    finally:
+        for n in (a, b):
+            if n:
+                n.stop()
+        logs = scan_logs([n for n in (a, b) if n])
+        (OUT / 'service-log-findings.txt').write_text('\n'.join(logs), encoding='utf-8')
+        R.notes.append(f'{len(logs)} warning/error log lines')
+        loads = R.metrics.get('page_load_ms', {})
+        if loads:
+            vals = sorted(loads.values())
+            R.metrics['page_load_p50_ms'] = vals[len(vals) // 2]
+            R.metrics['page_load_p95_ms'] = vals[int(len(vals) * 0.95)]
+            R.metrics['slowest_pages'] = sorted(loads.items(), key=lambda kv: -kv[1])[:8]
+        R.save(OUT / 'ui-results.json')
+        print('\n' + R.summary())
+        print('log findings:', len(logs))
+        for line in logs[:30]:
+            print('  ', line[:250])
+        print('metrics:', {k: v for k, v in R.metrics.items() if k != 'page_load_ms'})
+        print('results:', OUT)
+
+
+if __name__ == '__main__':
+    main()

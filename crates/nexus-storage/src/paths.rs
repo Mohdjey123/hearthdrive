@@ -77,6 +77,31 @@ pub fn is_hidden_internal(rel: &str) -> bool {
     SKIPPED_TOP_LEVEL.iter().any(|s| first.eq_ignore_ascii_case(s)) || last.eq_ignore_ascii_case(VAULT_MARKER)
 }
 
+/// True for a file another cloud service keeps online only (a OneDrive or
+/// Dropbox placeholder, or one of HearthDrive's own virtual drive): opening
+/// it downloads it. Background work (hashing, reading documents and photos,
+/// checking for damage) leaves these alone; reading the metadata is fine.
+pub fn is_cloud_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const OFFLINE: u32 = 0x1000;
+        const RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        meta.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// [`is_cloud_only`] for a path (false when it cannot be read).
+pub fn path_is_cloud_only(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_cloud_only(&m))
+}
+
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") }
 }

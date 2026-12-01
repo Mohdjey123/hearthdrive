@@ -41,6 +41,11 @@ const AREAS: &[&str] = &[
 /// Paths inside those areas that change the computer itself, not files.
 const LOCAL_ONLY: &[&str] = &["/api/v1/documents/settings", "/api/v1/terminal/settings"];
 
+/// Single calls outside those areas: which folders here are shared with the
+/// calling device (its Files page starts there when it may not see whole
+/// storage locations). Making and changing shares stays local.
+const DEVICE_CALLS: &[(&str, &str)] = &[("GET", "/api/v1/shared-folders/mine")];
+
 /// The one unsigned call: a device that is not paired yet asking to pair.
 const PAIRING_REQUEST: &str = "/api/v1/pairing/request";
 
@@ -59,7 +64,8 @@ fn admissible<B>(req: &Request<B>) -> bool {
     let path = req.uri().path();
     let Some(rest) = path.strip_prefix("/api/v1/") else { return false };
     let mut segments = rest.split('/');
-    let area_ok = segments.next().is_some_and(|a| AREAS.contains(&a)) && !LOCAL_ONLY.iter().any(|p| path.starts_with(p));
+    let area_ok = (segments.next().is_some_and(|a| AREAS.contains(&a)) && !LOCAL_ONLY.iter().any(|p| path.starts_with(p)))
+        || DEVICE_CALLS.iter().any(|(m, p)| req.method().as_str() == *m && path == *p);
     let clean = !rest.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s.to_ascii_lowercase().contains("%2e"));
     let signed = req.headers().contains_key(HDR_DEVICE);
     area_ok
@@ -173,6 +179,11 @@ mod tests {
         assert!(!admissible(&req("PUT", "/api/v1/terminal/settings", true, false)));
         // Settings that change the computer stay local.
         assert!(!admissible(&req("PUT", "/api/v1/documents/settings", true, false)));
+        // Folders shared with the device, but not managing shares.
+        assert!(admissible(&req("GET", "/api/v1/shared-folders/mine", true, false)));
+        assert!(!admissible(&req("GET", "/api/v1/shared-folders", true, false)));
+        assert!(!admissible(&req("POST", "/api/v1/shared-folders", true, false)));
+        assert!(!admissible(&req("DELETE", "/api/v1/shared-folders/mine", true, false)));
         // Unsigned calls other than the pairing request.
         assert!(!admissible(&req("GET", "/api/v1/files", false, false)));
         assert!(!admissible(&req("POST", "/api/v1/auth/login", false, false)));

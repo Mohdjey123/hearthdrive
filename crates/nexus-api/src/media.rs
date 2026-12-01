@@ -376,6 +376,9 @@ pub fn read_file(data_dir: &Path, file: &FileEntry, path: &Path) -> MediaInfo {
         read_at: now_ms(),
         ..Default::default()
     };
+    if nexus_storage::paths::path_is_cloud_only(path) {
+        return m; // reading it would download it from another cloud service
+    }
     if is_photo(&ext) {
         m.kind = "photo".into();
         let exif = Exif::read(path);

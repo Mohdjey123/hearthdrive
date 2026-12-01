@@ -261,7 +261,12 @@ pub(crate) fn peer_error(name: &str, status: axum::http::StatusCode, body: &[u8]
     }
     match serde_json::from_slice::<Body>(body) {
         Ok(b) => match b.error.code.as_str() {
-            "not_found" => NexusError::NotFound(b.error.message),
+            // The message already ends in "not found"; NotFound adds it again.
+            "not_found" => {
+                let m = b.error.message;
+                let what = m.strip_suffix(" not found").map(str::to_string).unwrap_or(m);
+                NexusError::NotFound(format!("{name}: {what}"))
+            }
             "rate_limited" => NexusError::RateLimited,
             "conflict" => NexusError::Conflict(format!("{name}: {}", b.error.message)),
             "unauthorized" | "permission_denied" => NexusError::PermissionDenied(format!("{name}: {}", b.error.message)),
@@ -764,4 +769,16 @@ pub fn spawn_join_watcher(s: SharedState, join: JoinState) {
 /// How the current connection to `key` flows, for display.
 pub fn route_label(s: &SharedState, key: &PeerKey) -> Option<String> {
     s.net.p2p.route(key).map(|r| format!("{} {}", r.kind, r.remote))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peers_not_found_reads_once() {
+        let body = br#"{"error":{"code":"not_found","message":"Folder not found"}}"#;
+        let e = peer_error("Laptop", axum::http::StatusCode::NOT_FOUND, body);
+        assert_eq!(e.to_string(), "Laptop: Folder not found");
+    }
 }

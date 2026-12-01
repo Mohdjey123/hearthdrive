@@ -369,9 +369,10 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
     if s.indexer.is_scanning(&root.id) {
         return Err(NexusError::Unavailable(format!("Waiting for {} to finish indexing", root.name)));
     }
-    let local = to_map(tree_of(s, &root.id, &pair.local_path).await?);
-    let remote = to_map(mover.tree(&remote_side, &pair.remote_root_id, &pair.remote_path).await?);
+    let mut local = to_map(tree_of(s, &root.id, &pair.local_path).await?);
+    let mut remote = to_map(mover.tree(&remote_side, &pair.remote_root_id, &pair.remote_path).await?);
     let state = s.db.load_sync_state(&pair.id).await?;
+    hash_lookalikes(s, &root, pair, &mover, &remote_side, &mut local, &mut remote, &state).await;
     let mut ops = plan(&pair.mode, &local, &remote, &state);
     let (expired, newly_held) = resolve_holds(s, pair, &mut ops, &remote).await?;
     let mut held_back = None;
@@ -545,6 +546,53 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
         return Err(NexusError::Unavailable(format!("{} changes synced, {} could not be: {}", info.0, info.1, info.2)));
     }
     held(Ok(kept_note(format!("{} change{} {}", info.0, if info.0 == 1 { "" } else { "s" }, if copy { "copied" } else { "synced" }))))
+}
+
+/// Files on both sides with the same size and time, but a hash missing on
+/// one side, would count as the same file. They may not be (two edits saved
+/// in the same millisecond, or tools that round times): hash them now, so a
+/// real difference is kept as a conflict copy instead of being recorded as
+/// in step and never looked at again. Only files that changed since the last
+/// run are read; a file that cannot be read keeps the old behavior.
+#[allow(clippy::too_many_arguments)]
+async fn hash_lookalikes(
+    s: &AppState,
+    root: &nexus_common::types::StorageRoot,
+    pair: &SyncPair,
+    mover: &Mover<'_>,
+    remote_side: &Side,
+    local: &mut BTreeMap<String, Entry>,
+    remote: &mut BTreeMap<String, Entry>,
+    state: &SyncState,
+) {
+    let keys: Vec<String> = local
+        .iter()
+        .filter_map(|(k, l)| {
+            let r = remote.get(k)?;
+            let lookalike = !l.is_dir
+                && !r.is_dir
+                && l.size == r.size
+                && l.modified_at == r.modified_at
+                && (l.hash.is_none() || r.hash.is_none());
+            let settled = state
+                .get(k.as_str())
+                .is_some_and(|(sl, sr)| sl.as_deref() == Some(l.fingerprint().as_str()) && sr.as_deref() == Some(r.fingerprint().as_str()));
+            (lookalike && !settled).then(|| k.clone())
+        })
+        .collect();
+    for key in keys {
+        if let Some(l) = local.get_mut(&key).filter(|l| l.hash.is_none()) {
+            let item = TreeItem { id: l.id.clone(), path: l.path.clone(), is_dir: false, size: l.size, modified_at: l.modified_at, content_hash: None };
+            if let Ok(h) = super::snapshots::hash_local(s, root, &pair.local_path, &item).await {
+                l.hash = Some(h);
+            }
+        }
+        if let Some(r) = remote.get_mut(&key).filter(|r| r.hash.is_none()) {
+            if let Ok(h) = remote_hash(mover, remote_side, &r.id).await {
+                r.hash = Some(h);
+            }
+        }
+    }
 }
 
 /// Copies: turns each `Hold` into keeping the file on the copy (noting

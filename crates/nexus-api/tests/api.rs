@@ -308,6 +308,81 @@ async fn refuses_system_locations() {
     }
 }
 
+/// A storage location around the virtual drive's folder (the home folder
+/// holds `%USERPROFILE%\HearthDrive`) never indexes the drive: it would list
+/// every device again and reading its files would download them.
+#[tokio::test]
+async fn the_virtual_drive_folder_is_never_indexed() {
+    let h = harness([127, 0, 0, 1]).await;
+    let app = &h.app;
+    let (s, _) = call(app, Method::POST, "/api/v1/setup", None,
+        Some(json!({"node_name": "Desk", "username": "owner", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let t = LOCAL_TOKEN;
+    let base = h.storage.path();
+    std::fs::create_dir_all(base.join("HearthDrive").join("My Files")).unwrap();
+    std::fs::write(base.join("HearthDrive").join("My Files").join("mirror.txt"), b"x").unwrap();
+    std::fs::create_dir_all(base.join("Documents")).unwrap();
+    std::fs::write(base.join("Documents").join("mine.txt"), b"mine").unwrap();
+    // As the service does for the drive's folder; spelled in another case,
+    // as Windows paths may be.
+    let drive = base.join("HEARTHDRIVE");
+    h.state.indexer.ignore(if cfg!(windows) { drive } else { base.join("HearthDrive") });
+
+    let (s, v) = call(app, Method::POST, "/api/v1/storage/roots", Some(t), Some(json!({"path": base.to_string_lossy()}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let root = v["id"].as_str().unwrap().to_string();
+    wait_for_scan(app, t, &root).await;
+    let (_, v) = call(app, Method::GET, &format!("/api/v1/files?root_id={root}"), Some(t), None).await;
+    let names: Vec<_> = v["items"].as_array().unwrap().iter().map(|i| i["filename"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["Documents"], "{names:?}");
+    let (_, v) = call(app, Method::GET, "/api/v1/search?q=mirror", Some(t), None).await;
+    assert!(v["items"].as_array().unwrap().is_empty(), "{v}");
+
+    // Changes inside it are not picked up either.
+    std::fs::write(base.join("HearthDrive").join("later.txt"), b"y").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let (_, v) = call(app, Method::GET, "/api/v1/search?q=later", Some(t), None).await;
+    assert!(v["items"].as_array().unwrap().is_empty(), "{v}");
+}
+
+/// Two renames of one file at once: one wins, the other is refused, and the
+/// file keeps its id with the index matching the disk.
+#[tokio::test]
+async fn renaming_a_file_twice_at_once_keeps_its_id() {
+    let h = harness([127, 0, 0, 1]).await;
+    let app = &h.app;
+    let (s, _) = call(app, Method::POST, "/api/v1/setup", None,
+        Some(json!({"node_name": "Desk", "username": "owner", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let t = LOCAL_TOKEN;
+    let base = h.storage.path();
+    let (_, v) = call(app, Method::POST, "/api/v1/storage/roots", Some(t), Some(json!({"path": base.to_string_lossy()}))).await;
+    let root = v["id"].as_str().unwrap().to_string();
+    wait_for_scan(app, t, &root).await;
+    for i in 0..8 {
+        let (s, v) = upload(app, t, &root, "", &format!("f{i}.txt"), b"x").await;
+        assert_eq!(s, StatusCode::CREATED);
+        let id = v["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/v1/files/{id}");
+        let (a, b) = tokio::join!(
+            call(app, Method::PATCH, &uri, Some(t), Some(json!({"name": format!("a{i}.txt")}))),
+            call(app, Method::PATCH, &uri, Some(t), Some(json!({"name": format!("b{i}.txt")}))),
+        );
+        let ok = [a.0, b.0].iter().filter(|s| **s == StatusCode::OK).count();
+        assert!(ok >= 1, "{a:?} {b:?}");
+        let (s, v) = call(app, Method::GET, &uri, Some(t), None).await;
+        assert_eq!(s, StatusCode::OK, "the file lost its id");
+        let name = v["filename"].as_str().unwrap().to_string();
+        let on_disk: Vec<String> = std::fs::read_dir(base)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(&format!("{i}.txt")))
+            .collect();
+        assert_eq!(on_disk, vec![name], "index and disk disagree");
+    }
+}
+
 #[tokio::test]
 async fn unknown_api_addresses_answer_with_an_error_not_the_web_page() {
     let h = harness([127, 0, 0, 1]).await;

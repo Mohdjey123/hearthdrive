@@ -93,7 +93,9 @@ impl P2pConfig {
         Self {
             relay: RelayChoice::Disabled,
             address_lookup: false,
-            port: None,
+            // A fixed port when asked, so a node that restarts can be found
+            // again by the devices paired with it (no lookup on loopback).
+            port: std::env::var("NEXUS_P2P_PORT").ok().and_then(|p| p.parse().ok()),
             loopback_only: true,
             portmapper: false,
             relay_only: false,
@@ -347,11 +349,40 @@ impl P2pNode {
         }
         let conn = match tokio::time::timeout(CONNECT_TIMEOUT, self.endpoint.connect(addr, ALPN)).await {
             Ok(Ok(conn)) => conn,
-            Ok(Err(e)) => return Err(e.to_string()),
-            Err(_) => return Err("timed out".into()),
+            Ok(Err(e)) => {
+                self.start_over(&key);
+                return Err(e.to_string());
+            }
+            Err(_) => {
+                self.start_over(&key);
+                return Err("timed out".into());
+            }
         };
         self.conns.lock().unwrap_or_else(|e| e.into_inner()).insert(key, conn.clone());
         Ok(conn)
+    }
+
+    /// After a failed dial: closes every connection with `key`, including
+    /// ones it opened to this node. While any connection stays open, iroh
+    /// keeps sending new dials only down the path it chose before, which is
+    /// dead when the peer restarted on another port; with none open, the next
+    /// dial tries every known address. The peer reconnects on its next request.
+    fn start_over(&self, key: &PublicKey) {
+        self.forget(key);
+        let theirs: Vec<Connection> = self
+            .incoming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|c| c.remote_id() == *key && c.close_reason().is_none())
+            .cloned()
+            .collect();
+        if !theirs.is_empty() {
+            tracing::info!(peer = %key.fmt_short(), connections = theirs.len(), "cannot reach a peer that is connected to this node; reconnecting from scratch");
+        }
+        for conn in theirs {
+            conn.close(0u32.into(), b"reconnecting");
+        }
     }
 
     /// A new connection to `key` with another protocol (not cached).
@@ -476,7 +507,7 @@ async fn bind(secret: [u8; 32], config: &P2pConfig, port: Option<u16>) -> Result
         builder = builder.clear_ip_transports();
     } else if config.loopback_only {
         builder = builder
-            .bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port.unwrap_or(0)))
             .map_err(|e| e.to_string())?
             .bind_addr("[::1]:0")
             .map_err(|e| e.to_string())?;
@@ -539,5 +570,90 @@ mod tests {
         assert_eq!(route_of(&conn).unwrap().kind, "direct");
         b.forget(&a_key);
         assert_eq!(server.await.unwrap(), b.id());
+    }
+
+    /// A peer that is killed and started again on the same port, with the
+    /// same key, can be reached again (no stale state from the first run).
+    #[tokio::test]
+    async fn a_peer_that_restarts_can_be_reached_again() {
+        async fn echo(node: std::sync::Arc<P2pNode>) {
+            while let Some(inc) = node.accept().await {
+                let Ok(conn) = inc.await else { continue };
+                tokio::spawn(async move {
+                    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                        let msg = recv.read_to_end(64).await.unwrap_or_default();
+                        let _ = send.write_all(&msg).await;
+                        let _ = send.finish();
+                    }
+                });
+            }
+        }
+        async fn ping(b: &P2pNode, key: PublicKey, hints: &[String]) -> Result<(), String> {
+            let conn = b.connect(key, hints).await?;
+            let go = async {
+                let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+                send.write_all(b"hi").await.map_err(|e| e.to_string())?;
+                send.finish().map_err(|e| e.to_string())?;
+                recv.read_to_end(64).await.map_err(|e| e.to_string())
+            };
+            match tokio::time::timeout(Duration::from_secs(5), go).await {
+                Ok(Ok(v)) if v == b"hi" => Ok(()),
+                Ok(Ok(v)) => Err(format!("wrong echo {v:?}")),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("no answer".into()),
+            }
+        }
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = || P2pConfig { port: Some(port), ..P2pConfig::loopback() };
+        let a = std::sync::Arc::new(P2pNode::start([3u8; 32], cfg()).await.unwrap());
+        let a_key = a.id();
+        let hints = a.hints();
+        let server = tokio::spawn(echo(a.clone()));
+        let b = std::sync::Arc::new(P2pNode::start([4u8; 32], P2pConfig::loopback()).await.unwrap());
+        let b_hints = b.hints();
+        // b serves too, tracking what peers open to it (as the service does).
+        let b2 = b.clone();
+        tokio::spawn(async move {
+            while let Some(inc) = b2.accept().await {
+                let Ok(conn) = inc.await else { continue };
+                b2.track(&conn);
+                tokio::spawn(async move {
+                    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                        let msg = recv.read_to_end(64).await.unwrap_or_default();
+                        let _ = send.write_all(&msg).await;
+                        let _ = send.finish();
+                    }
+                });
+            }
+        });
+        ping(&b, a_key, &hints).await.unwrap();
+
+        // Killed: no goodbye to b.
+        server.abort();
+        let _ = server.await;
+        drop(a);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let a2 = std::sync::Arc::new(P2pNode::start([3u8; 32], cfg()).await.unwrap());
+        let hints2 = a2.hints();
+        let _server2 = tokio::spawn(echo(a2.clone()));
+        // The restarted peer reaches b first (b's address did not change).
+        ping(&a2, b.id(), &b_hints).await.unwrap();
+        // The first try may find the dead connection; the caller forgets it.
+        let mut last = String::new();
+        // The old addresses first (all a peer knows until it hears again),
+        // then the new ones.
+        let mut both = hints.clone();
+        both.extend(hints2.iter().cloned());
+        for _ in 0..4 {
+            match ping(&b, a_key, &both).await {
+                Ok(()) => return,
+                Err(e) => {
+                    last = e;
+                    b.forget(&a_key);
+                }
+            }
+        }
+        panic!("never reconnected: {last} (hints before {hints:?}, after {hints2:?})");
     }
 }

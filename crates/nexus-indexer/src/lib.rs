@@ -15,8 +15,8 @@ use nexus_common::types::StorageRoot;
 use nexus_database::Database;
 use notify::RecommendedWatcher;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::mpsc;
 
 pub use scan::ScanSummary;
@@ -24,8 +24,10 @@ pub use scan::ScanSummary;
 pub struct Indexer {
     db: Database,
     events: EventBus,
-    /// Paths never indexed even inside a root (e.g. HearthDrive's own data dir).
-    ignored: Vec<PathBuf>,
+    /// Paths never indexed even inside a root: HearthDrive's own data folder
+    /// and its virtual drive (indexing the drive would index every device
+    /// again, and reading its files would download them).
+    ignored: RwLock<Vec<PathBuf>>,
     active_scans: Mutex<HashSet<String>>,
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
     online: Mutex<HashMap<String, bool>>,
@@ -36,10 +38,7 @@ pub struct Indexer {
 impl Indexer {
     pub fn new(db: Database, events: EventBus, ignored: Vec<PathBuf>) -> Arc<Self> {
         let (watch_tx, watch_rx) = mpsc::unbounded_channel();
-        let ignored = ignored
-            .into_iter()
-            .map(|p| std::fs::canonicalize(&p).map(dunce_simplify).unwrap_or(p))
-            .collect();
+        let ignored = RwLock::new(ignored.into_iter().map(canonical).collect());
         Arc::new(Self {
             db,
             events,
@@ -90,8 +89,41 @@ impl Indexer {
         });
     }
 
-    fn is_ignored(&self, path: &std::path::Path) -> bool {
-        self.ignored.iter().any(|i| path.starts_with(i))
+    /// Never indexes `path` from now on (the virtual drive's new folder).
+    pub fn ignore(&self, path: PathBuf) {
+        let path = canonical(path);
+        let mut list = self.ignored.write().unwrap_or_else(|e| e.into_inner());
+        if !list.iter().any(|p| within(&path, p)) {
+            list.push(path);
+        }
+    }
+
+    fn ignored_now(&self) -> Vec<PathBuf> {
+        self.ignored.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn is_ignored(&self, path: &Path) -> bool {
+        self.ignored.read().unwrap_or_else(|e| e.into_inner()).iter().any(|i| within(path, i))
+    }
+}
+
+fn canonical(p: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&p).map(dunce_simplify).unwrap_or(p)
+}
+
+/// True when `path` is `dir` or inside it, ignoring case on Windows as the
+/// file system does: a storage location added as `c:\users\me` still holds
+/// `C:\Users\me\HearthDrive`.
+pub(crate) fn within(path: &Path, dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        let (p, d) = (norm(path), norm(dir));
+        p == d || (p.len() > d.len() && p.starts_with(&d) && p.as_bytes()[d.len()] == b'\\')
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(dir)
     }
 }
 

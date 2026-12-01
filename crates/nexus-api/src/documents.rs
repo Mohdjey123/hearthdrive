@@ -235,6 +235,9 @@ async fn read_one(state: &SharedState, file: FileEntry) {
     let size = file.size.max(0) as u64;
     let is_code = kinds::CODE.contains(&ext.as_str());
     let (method, text) = tokio::task::spawn_blocking(move || {
+        if nexus_storage::paths::path_is_cloud_only(&path) {
+            return ("none", Err("Kept online only by another cloud service".to_string()));
+        }
         let (m, t) = extract(&path, &ext, size);
         (m, t.map(clip))
     })

@@ -835,6 +835,13 @@ impl Mover<'_> {
 
     /// Creates a folder under a free name ("Photos", "Photos (1)", ...).
     pub async fn mkdir_free(&self, side: &Side, root_id: &str, parent: &str, name: &str) -> Result<String> {
+        // The folder chosen to copy into may be missing (removed meanwhile,
+        // or typed by a program): make it, as copies of single files do.
+        let mut so_far = String::new();
+        for part in parent.split('/').filter(|p| !p.is_empty()) {
+            self.mkdir(side, root_id, &so_far, part).await?;
+            so_far = paths::join(&so_far, part);
+        }
         for n in 0..1000 {
             let candidate = paths::numbered_name(name, n, true);
             if self.mkdir(side, root_id, parent, &candidate).await? {

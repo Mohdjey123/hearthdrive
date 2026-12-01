@@ -136,6 +136,15 @@ pub async fn run_with(
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("creating data directory {}", config.data_dir.display()))?;
+    // The HTTP API listens on loopback only. Other devices reach it through
+    // the peer-to-peer endpoint, which serves a restricted part of it. Taken
+    // before the database is opened: the port is what keeps a second copy
+    // (an update and autostart at once) from migrating the same database.
+    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
+    let listener = tokio::net::TcpListener::bind(address).await.with_context(|| {
+        format!("port {} is in use — is HearthDrive already running?", config.port)
+    })?;
+    let address = listener.local_addr()?;
     let db = Database::open(&config.data_dir.join("nexus.db")).await.context("opening database")?;
 
     let host = config.device_name.clone().unwrap_or_else(hostname);
@@ -148,13 +157,6 @@ pub async fn run_with(
     db.set_local_identity(&device.id, identity.public_key(), nexus_common::VERSION).await?;
     tracing::info!(fingerprint = identity.fingerprint(), "device identity");
 
-    // The HTTP API listens on loopback only. Other devices reach it through
-    // the peer-to-peer endpoint, which serves a restricted part of it.
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
-    let listener = tokio::net::TcpListener::bind(address).await.with_context(|| {
-        format!("port {} is in use — is HearthDrive already running?", config.port)
-    })?;
-    let address = listener.local_addr()?;
 
     // `NEXUS_NETWORK=local` keeps the endpoint on loopback without relays:
     // only other nodes on this computer can connect (development).
@@ -171,8 +173,12 @@ pub async fn run_with(
     let net = NetRuntime::new(p2p.clone(), remote_enabled);
 
     let events = EventBus::default();
-    let storage = StorageManager::new(db.clone(), device.id.clone(), vec![config.data_dir.clone()]);
-    let indexer = Indexer::new(db.clone(), events.clone(), vec![config.data_dir.clone()]);
+    // HearthDrive's own folders: its data, and the virtual drive's folder,
+    // which is never indexed even when a storage location holds it (as the
+    // home folder holds `%USERPROFILE%\HearthDrive`).
+    let own_folders = vec![config.data_dir.clone(), vdrive_folder(&db).await];
+    let storage = StorageManager::new(db.clone(), device.id.clone(), own_folders.clone());
+    let indexer = Indexer::new(db.clone(), events.clone(), own_folders);
     indexer.start();
     for root in db.list_roots().await?.into_iter().filter(|r| r.device_id == device.id && r.enabled) {
         storage.clean_staging(&root).await;
@@ -301,6 +307,18 @@ fn start_virtual_drive(state: &SharedState, app: &axum::Router, local_token: &st
 /// Writes `runtime.json`, which holds the owner-level local token. The data
 /// folder is private to this account on Windows; elsewhere the file is made
 /// readable by its owner only.
+/// The virtual drive's folder: the saved one, else the folder a drive turned
+/// on before the rename stayed in, else the default.
+async fn vdrive_folder(db: &nexus_database::Database) -> PathBuf {
+    let saved = db.get_setting(nexus_vdrive::PATH_SETTING).await.ok().flatten().filter(|p| !p.trim().is_empty());
+    let enabled = db.get_setting(nexus_vdrive::ENABLED_SETTING).await.ok().flatten().is_some_and(|v| v == "1");
+    match saved {
+        Some(p) => PathBuf::from(p),
+        None if enabled => nexus_vdrive::earlier_default_path(),
+        None => nexus_vdrive::default_path(),
+    }
+}
+
 fn write_runtime(path: &Path, info: &RuntimeInfo) -> anyhow::Result<()> {
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
