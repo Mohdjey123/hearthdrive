@@ -82,7 +82,7 @@ const UI_CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws
 
 /// The API's routes, under `/api/v1`.
 pub(crate) fn api_routes(state: SharedState) -> Router {
-    use routes::{backup, commands, devices, library, photos, files, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive};
+    use routes::{backup, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive};
     Router::new()
         .route("/health", get(system::health))
         .route("/setup/status", get(system::setup_status))
@@ -266,6 +266,7 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
         .route("/files/{id}/versions/{version}/content", get(files::version_content))
         .route("/files/{id}/link", post(files::link))
         .route("/files/{id}/content", get(files::content))
+        .route("/files/{id}/zip", get(folder_zip::download))
         .route("/files/{id}/thumbnail", get(photos::thumbnail))
         .route("/files/{id}/stream", get(library::stream))
         .route("/files/{id}/stream-link", post(library::stream_link))

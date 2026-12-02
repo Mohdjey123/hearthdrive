@@ -508,7 +508,7 @@ fn is_ticket_content(rest: &str, query: Option<&str>) -> bool {
     let parts: Vec<&str> = rest.split('/').collect();
     parts.len() == 3
         && parts[0] == "files"
-        && (parts[2] == "content" || parts[2] == "thumbnail" || parts[2] == "stream")
+        && (parts[2] == "content" || parts[2] == "thumbnail" || parts[2] == "stream" || parts[2] == "zip")
         && query.is_some_and(|q| q.split('&').any(|p| p.starts_with("ticket=")))
 }
 

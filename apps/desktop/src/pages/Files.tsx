@@ -787,6 +787,7 @@ export function Files({ route }: { route: Route }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={device ? `Search ${device.name}` : 'Search all storage'}
+            title="Search names and text, or a path with a slash: Photos/2024, or Photos/*/beach*.jpg"
             className="pl-8"
           />
           {query && (
@@ -865,6 +866,9 @@ export function Files({ route }: { route: Route }) {
           {selectedItems.length > 0 ? (
             <>
               <span className="mr-1 text-[12px] text-muted">{selectedItems.length} selected</span>
+              {single?.is_dir && (
+                <IconButton label="Download as zip" onClick={() => void downloadFile(single, prefixOf(single)).catch(toastError)}><Download className="size-4" /></IconButton>
+              )}
               {single && !single.is_dir && (
                 <>
                   <IconButton label="Preview" onClick={() => setPreview(single)}><Eye className="size-4" /></IconButton>
@@ -992,6 +996,7 @@ export function Files({ route }: { route: Route }) {
               <EmptyState icon={<Upload className="size-7" />} title={results ? 'No matches' : 'This folder is empty'}>
                 {!results && canAdd && 'Drag files here or use Upload.'}
                 {!results && fullRoot?.scanning && ' Indexing is still in progress.'}
+                {results && !/[\\/]/.test(query) && 'To search folders, type a path with a slash, like Photos/2024 or Photos/*.jpg.'}
               </EmptyState>
             )
           ) : view === 'list' ? (

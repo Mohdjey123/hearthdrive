@@ -169,6 +169,26 @@ async fn full_local_file_lifecycle() {
     let (_, v) = call(app, Method::GET, "/api/v1/search?q=REPORT", Some(t), None).await;
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
 
+    // A slash searches paths: either slash, `*` and `?`, from the storage
+    // location's name or from anywhere inside it.
+    let (_, v) = call(app, Method::GET, "/api/v1/storage/roots", Some(t), None).await;
+    let root_name = v.as_array().unwrap().iter().find(|r| r["id"] == root.as_str()).unwrap()["name"].as_str().unwrap().to_string();
+    let found = |v: &Value| -> Vec<String> {
+        v["items"].as_array().unwrap().iter().map(|i| i["relative_path"].as_str().unwrap().to_string()).collect()
+    };
+    for q in ["docs/rep", "DOCS%5Creport", "docs/*.txt", "do?s/report", "/docs/report.txt"] {
+        let (s, v) = call(app, Method::GET, &format!("/api/v1/search?q={q}"), Some(t), None).await;
+        assert_eq!(s, StatusCode::OK, "{q}: {v}");
+        assert_eq!(found(&v), ["docs/report.txt"], "{q}");
+    }
+    let by_root = format!("{}/docs/report", root_name.replace(' ', "%20"));
+    let (_, v) = call(app, Method::GET, &format!("/api/v1/search?q={by_root}"), Some(t), None).await;
+    assert_eq!(found(&v), ["docs/report.txt"], "from the storage location's name");
+    let (_, v) = call(app, Method::GET, "/api/v1/search?q=docs/*.pdf", Some(t), None).await;
+    assert!(found(&v).is_empty());
+    let (_, v) = call(app, Method::GET, "/api/v1/search?q=%25/x", Some(t), None).await;
+    assert!(found(&v).is_empty(), "% is literal, not a wildcard");
+
     // Upload, then upload again with the same name: never overwrites.
     let (s, v) = upload(app, t, &root, "docs", "notes.md", b"# hello").await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -189,6 +209,42 @@ async fn full_local_file_lifecycle() {
     let tampered = url.replace("ticket=", "ticket=1");
     let res = app.clone().oneshot(Request::get(&tampered).header(header::HOST, "127.0.0.1:47100").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // A folder downloads as a zip, through a link or with a session.
+    let (_, v) = call(app, Method::GET, &format!("/api/v1/files?root_id={root}"), Some(t), None).await;
+    let docs = v["items"].as_array().unwrap().iter().find(|i| i["filename"] == "docs").unwrap()["id"].as_str().unwrap().to_string();
+    let (s, v) = call(app, Method::POST, &format!("/api/v1/files/{docs}/link"), Some(t), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let url = v["url"].as_str().unwrap().to_string();
+    assert!(url.contains(&format!("/files/{docs}/zip?ticket=")), "{url}");
+    let res = app.clone().oneshot(Request::get(&url).header(header::HOST, "127.0.0.1:47100").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "application/zip");
+    assert!(res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("docs.zip"));
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["docs/", "docs/notes (1).md", "docs/notes.md", "docs/report.txt"]);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("docs/notes.md").unwrap(), &mut text).unwrap();
+    assert_eq!(text, "# hello");
+    let res = app.clone().oneshot(
+        Request::get(format!("/api/v1/files/{docs}/zip")).header(header::HOST, "127.0.0.1:47100").header(header::AUTHORIZATION, format!("Bearer {t}")).body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "with a session instead of a link");
+    let res = app.clone().oneshot(Request::get(format!("/api/v1/files/{docs}/zip")).header(header::HOST, "127.0.0.1:47100").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app.clone().oneshot(Request::get(url.replace("ticket=", "ticket=1")).header(header::HOST, "127.0.0.1:47100").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let file_ticket = call(app, Method::POST, &format!("/api/v1/files/{report_id}/link"), Some(t), None).await.1["url"]
+        .as_str().unwrap().split("ticket=").nth(1).unwrap().to_string();
+    let res = app.clone().oneshot(Request::get(format!("/api/v1/files/{docs}/zip?ticket={file_ticket}")).header(header::HOST, "127.0.0.1:47100").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "a file's link does not open its folder");
+    let res = app.clone().oneshot(
+        Request::get(format!("/api/v1/files/{report_id}/zip")).header(header::HOST, "127.0.0.1:47100").header(header::AUTHORIZATION, format!("Bearer {t}")).body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "a file is not a folder");
 
     // Rename keeps the id; moving a folder carries its children.
     let (s, v) = call(app, Method::PATCH, &format!("/api/v1/files/{report_id}"), Some(t), Some(json!({"name": "report-2025.txt"}))).await;

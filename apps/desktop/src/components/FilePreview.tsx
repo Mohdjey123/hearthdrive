@@ -56,7 +56,8 @@ export async function cachedContentUrl(id: string, prefix = '') {
 }
 
 export async function downloadFile(file: FileEntry, prefix = '') {
-  await saveUrl(await contentUrl(file.id, true, prefix), file.filename)
+  // A folder comes as a zip of everything in it.
+  await saveUrl(await contentUrl(file.id, true, prefix), file.is_dir ? `${file.filename}.zip` : file.filename)
 }
 
 /** Whether this is the Android app, which can hand files to other apps. */

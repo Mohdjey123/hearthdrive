@@ -466,11 +466,38 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
         good = find(a, root, 'Archives', 'good.zip')
         v = a.call('GET', f'/files/{good["id"]}/archive')
         assert 'sub/b.txt' in json.dumps(v) or 'b.txt' in json.dumps(v), v
-    with R.check('files', 'downloading a folder says it is not possible yet', 'edge') as c:
+    with R.check('files', 'a folder downloads as a zip of everything in it') as c:
         docs = find(a, root, '', 'Documents')
-        st = a.try_call('POST', f'/files/{docs["id"]}/link')
-        expect_error_json(st, 400)
-        c.detail = 'feature gap: ' + st[1]['error']['message']
+        link = a.call('POST', f'/files/{docs["id"]}/link')
+        assert '/zip?ticket=' in link['url'], link
+        r = a.raw('GET', a.base + link['url'])
+        assert r.status == 200, (r.status, r.body[:200])
+        assert {k.lower(): v for k, v in r.headers.items()}.get('content-type') == 'application/zip', r.headers
+        zf = zipfile.ZipFile(io.BytesIO(r.body))
+        assert zf.testzip() is None
+        names = {n.rstrip('/') for n in zf.namelist()}
+        on_disk = {'Documents/' + p.relative_to(data_a / 'Documents').as_posix() for p in (data_a / 'Documents').rglob('*')}
+        assert on_disk <= names, sorted(on_disk - names)[:5]
+        for f in (data_a / 'Documents').rglob('*'):
+            if f.is_file():
+                assert zf.read('Documents/' + f.relative_to(data_a / 'Documents').as_posix()) == f.read_bytes(), f.name
+        c.detail = f'{len(zf.namelist())} entries, {len(r.body):,} bytes'
+    with R.check('files', 'a folder zip needs its own link or a session', 'break'):
+        docs = find(a, root, '', 'Documents')
+        expect_status(a.try_call('GET', f'/files/{docs["id"]}/zip', token=None), 401)
+        assert a.raw('GET', f'/files/{docs["id"]}/zip', token=a.token).status == 200
+        rep = find(a, root, 'Documents', 'report.txt')
+        ticket = a.call('POST', f'/files/{rep["id"]}/link')['url'].split('ticket=')[1]
+        expect_status(a.try_call('GET', f'/files/{docs["id"]}/zip?ticket={ticket}', token=None), 401)
+        expect_status(a.try_call('GET', f'/files/{rep["id"]}/zip'), 400)
+    with R.check('files', 'a slash searches paths, with * and ?'):
+        rn = next(r['name'] for r in a.call('GET', '/storage/roots') if r['id'] == root)
+        for term in ['Documents/report', 'documents\\REPORT.txt', 'Doc*/rep?rt.txt', f'{rn}/Documents/report.txt']:
+            v = a.call('GET', f'/search?q={q(term)}')
+            paths = [i['relative_path'] for i in v['items']]
+            assert 'Documents/report.txt' in paths, (term, paths[:5])
+        v = a.call('GET', f'/search?q={q("Documents/*.nothing")}')
+        assert v['items'] == [], v['items'][:3]
     with R.check('files', 'extract a zip', 'happy'):
         good = find(a, root, 'Archives', 'good.zip')
         v = a.call('POST', f'/files/{good["id"]}/extract', {})
@@ -775,6 +802,15 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
         v = a.call('GET', f'/peers/{b.device_id}/proxy/files?root_id={rb["id"]}&path=')
         assert any(i['filename'] == 'From B' for i in v['items']), v
     root_b = ctx['root_b']
+    with R.check('devices', 'download a folder from the other device as a zip'):
+        v = a.call('GET', f'/peers/{b.device_id}/proxy/files?root_id={root_b}&path=')
+        fb = next(i for i in v['items'] if i['filename'] == 'From B')
+        link = a.call('POST', f'/peers/{b.device_id}/proxy/files/{fb["id"]}/link')
+        url = link['url'].replace('/api/v1', f'/api/v1/peers/{b.device_id}/proxy', 1)
+        r = a.raw('GET', a.base + url)
+        assert r.status == 200, (r.status, r.body[:200])
+        zf = zipfile.ZipFile(io.BytesIO(r.body))
+        assert zf.read('From B/hello-from-b.txt').strip() == b'hello from b', zf.namelist()
     with R.check('devices', 'the proxy refuses areas devices may not use', 'break'):
         for p in ['devices', 'users', 'auth/me', 'events', 'tokens', 'storage/roots', 'terminal/settings', 'peers/x/proxy/files', 'files/../users']:
             st = a.try_call('GET', f'/peers/{b.device_id}/proxy/{p}')

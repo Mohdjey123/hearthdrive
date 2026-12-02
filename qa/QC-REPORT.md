@@ -61,6 +61,8 @@ Version under test: 0.1.23 plus the fixes below (not released yet).
   ranges, rename, move, copy, trash and restore, 25-level deep folders, names in
   Arabic, Japanese, emoji, reserved and over-long names, zip listing, zip-slip
   archives (the bad entry is refused, the rest extracted).
+- Added since: whole folders download as a zip (also from another device), and
+  search text with a slash searches paths (`Photos/2024/*.jpg`).
 - Photos with EXIF dates and places, broken images (a clear "no preview"),
   music, PDFs and text search.
 - Sharing links with passwords and download limits, WebDAV and the S3 API
@@ -89,8 +91,6 @@ Version under test: 0.1.23 plus the fixes below (not released yet).
 
 - Links from this PC need relays; the demo nodes run without them, so those
   links were not checked end to end.
-- Downloading a whole folder is not supported yet ("Folders cannot be
-  downloaded yet").
 - Real phones, macOS and Linux were not available; Android ran on the emulator
   only, and only the first-run screen there (the deeper pages were covered by
   the UI sweep at phone sizes).

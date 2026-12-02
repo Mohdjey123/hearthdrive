@@ -7,6 +7,7 @@ pub mod devices;
 pub mod documents;
 pub mod events;
 pub mod files;
+pub mod folder_zip;
 pub mod health;
 pub mod introductions;
 pub mod network;

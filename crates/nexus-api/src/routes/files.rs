@@ -147,7 +147,12 @@ pub async fn link(
     let file = s.db.get_file(&id).await?;
     user.require_access(&file.root_id, &file.relative_path, Need::Read)?;
     if file.is_dir {
-        return Err(NexusError::invalid("Folders cannot be downloaded yet").into());
+        // A folder downloads as a zip made while it is sent.
+        let ticket = s.tickets.issue(super::folder_zip::TICKET, &file.id, CONTENT_TICKET_TTL_SECS);
+        return Ok(Json(LinkResponse {
+            url: format!("/api/v1/files/{}/zip?ticket={ticket}", file.id),
+            expires_in: CONTENT_TICKET_TTL_SECS,
+        }));
     }
     let ticket = s.tickets.issue("content", &file.id, CONTENT_TICKET_TTL_SECS);
     let download = if q.download == Some(1) { "&download=1" } else { "" };
@@ -175,7 +180,7 @@ pub(crate) fn percent_encode(s: &str) -> String {
     out
 }
 
-fn content_disposition(download: bool, filename: &str) -> HeaderValue {
+pub(crate) fn content_disposition(download: bool, filename: &str) -> HeaderValue {
     let kind = if download { "attachment" } else { "inline" };
     let fallback: String = filename
         .chars()

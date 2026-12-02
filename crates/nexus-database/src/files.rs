@@ -94,6 +94,35 @@ pub struct SearchFilter {
     pub available: bool,
 }
 
+/// A search for a path (`Photos/2024`, `Main\Documents\inv`,
+/// `2024/*.jpg`) as a LIKE pattern, or `None` for a search by name. Either
+/// slash works; `*` stands for any run of characters and `?` for one; the
+/// path may start or end anywhere, at any depth.
+pub fn path_pattern(text: &str) -> Option<String> {
+    if !text.contains(['/', '\\']) {
+        return None;
+    }
+    let path = text.replace('\\', "/");
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    let mut out = String::from("%");
+    for c in path.chars() {
+        match c {
+            '*' => out.push('%'),
+            '?' => out.push('_'),
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('%');
+    Some(out)
+}
+
 /// Words typed in a search box as an FTS5 query: every word must appear,
 /// each as a prefix. Quotes keep FTS syntax characters harmless.
 pub fn fts_query(text: &str) -> String {
@@ -225,10 +254,18 @@ impl Database {
     }
 
     /// Case-insensitive filename search with filters. Returns up to `limit` items.
+    /// Text with a `/` or `\` is a path instead (see [`path_pattern`]).
     pub async fn search(&self, f: &SearchFilter, offset: i64, limit: i64) -> Result<Vec<FileEntry>> {
         let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files WHERE 1 = 1"));
         let text = f.query.trim();
-        if !text.is_empty() {
+        let path = path_pattern(text);
+        if let Some(pattern) = &path {
+            // Inside a storage location, or starting with its name.
+            q.push(" AND (relative_path LIKE ").push_bind(pattern.clone()).push(" ESCAPE '\\'");
+            q.push(" OR (SELECT r.name FROM storage_roots r WHERE r.id = files.root_id) || '/' || relative_path LIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '\\')");
+        } else if !text.is_empty() {
             q.push(" AND (filename LIKE ").push_bind(format!("%{}%", like_escape(text))).push(" ESCAPE '\\'");
             if f.content {
                 q.push(" OR id IN (SELECT file_id FROM doc_text WHERE doc_text MATCH ")
@@ -292,6 +329,8 @@ impl Database {
         }
         if text.is_empty() {
             q.push(" ORDER BY is_dir DESC, modified_at DESC");
+        } else if path.is_some() {
+            q.push(" ORDER BY relative_path COLLATE NOCASE");
         } else {
             q.push(" ORDER BY is_dir DESC, filename COLLATE NOCASE");
         }
@@ -450,5 +489,22 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_pattern;
+
+    #[test]
+    fn a_path_search_becomes_a_like_pattern() {
+        assert_eq!(path_pattern("report"), None, "no slash: a search by name");
+        assert_eq!(path_pattern("/"), None);
+        assert_eq!(path_pattern("Photos/2024").as_deref(), Some("%Photos/2024%"));
+        assert_eq!(path_pattern(r"Main\Documents\inv").as_deref(), Some("%Main/Documents/inv%"));
+        assert_eq!(path_pattern("/docs/").as_deref(), Some("%docs%"));
+        assert_eq!(path_pattern("2024/*.jpg").as_deref(), Some("%2024/%.jpg%"));
+        assert_eq!(path_pattern("a/b?c").as_deref(), Some("%a/b_c%"));
+        assert_eq!(path_pattern("50%_off/x").as_deref(), Some(r"%50\%\_off/x%"));
     }
 }
