@@ -35,11 +35,21 @@ pub fn program_stamp(path: &std::path::Path) -> Option<i64> {
 /// `%LOCALAPPDATA%\HearthDrive` on Windows, overridable with `NEXUS_DATA_DIR`.
 /// A computer that ran the app under its earlier name, NEXUS Cloud, keeps
 /// its data in `%LOCALAPPDATA%\NEXUS Cloud`: the device's identity, the
-/// database and everything else stay where they are.
+/// database and everything else stay where they are. The copy from the
+/// Microsoft Store has its own folder (see [`crate::store_app`]).
 pub fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NEXUS_DATA_DIR") {
         return PathBuf::from(dir);
     }
+    if let (Some(family), Some(local)) = (crate::store_app::family_name(), std::env::var_os("LOCALAPPDATA")) {
+        return crate::store_app::data_dir(&PathBuf::from(local), family);
+    }
+    installed_data_dir()
+}
+
+/// Where a copy installed with the setup program (not from the Microsoft
+/// Store) keeps its data.
+pub fn installed_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {

@@ -4,6 +4,7 @@ pub mod error;
 pub mod events;
 pub mod kinds;
 pub mod runtime;
+pub mod store_app;
 pub mod time;
 pub mod types;
 

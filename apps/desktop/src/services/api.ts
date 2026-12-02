@@ -692,8 +692,8 @@ export interface UpdateStatus {
   platform: string | null
   /** A newer version for this device, ready to install. */
   available: UpdateRelease | null
-  /** `service`: this computer installs it; `app`: Android's installer; `none`. */
-  install: 'service' | 'app' | 'none'
+  /** `service`: this computer installs it; `app`: Android's installer; `store`: the Microsoft Store; `none`. */
+  install: 'service' | 'app' | 'store' | 'none'
   install_note: string | null
   package_path: string | null
   auto_install: boolean

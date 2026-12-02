@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "nexus-release"
 path = "src/bin/nexus-release.rs"
 
+[build-dependencies]
+# Already what the app itself (Tauri) uses.
+static_vcruntime = "3"
+
 [dependencies]
 nexus-api = { workspace = true }
 nexus-common = { workspace = true }

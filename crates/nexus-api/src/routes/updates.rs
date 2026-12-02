@@ -46,6 +46,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::future::join_all;
 use http_body_util::BodyExt;
 use nexus_common::events::Event;
+use nexus_common::store_app::is_store_app;
 use nexus_common::time::now_ms;
 use nexus_common::{NexusError, Result};
 use nexus_devices::release::{self, PLATFORMS, Release, SignedRelease, is_newer};
@@ -126,8 +127,13 @@ impl Drop for ViewerGuard<'_> {
     }
 }
 
-/// Platforms this node keeps packages for.
+/// Platforms this node keeps packages for. The copy from the Microsoft
+/// Store keeps none: the Store updates it, and it brings no other programs
+/// onto the computer.
 fn carried() -> Vec<&'static str> {
+    if is_store_app() {
+        return Vec::new();
+    }
     if cfg!(target_os = "android") { release::this_platform().into_iter().collect() } else { PLATFORMS.to_vec() }
 }
 
@@ -252,6 +258,9 @@ enum Source<'a> {
 }
 
 async fn fetch_newer(s: &SharedState) -> Result<()> {
+    if is_store_app() {
+        return Ok(());
+    }
     let peers: Vec<Target> = s
         .db
         .list_peer_devices()
@@ -557,9 +566,12 @@ async fn download_web(s: &AppState, url: &str, signed: &SignedRelease, release: 
 // Installing (Windows)
 
 /// How this device installs updates: `service` (this service starts the
-/// installer), `app` (the app opens the system installer) or `none`, and
-/// why not when it cannot.
+/// installer), `app` (the app opens the system installer), `store` (the
+/// Microsoft Store does it) or `none`, and why not when it cannot.
 fn install_method() -> (&'static str, Option<String>) {
+    if is_store_app() {
+        return ("store", Some("HearthDrive came from the Microsoft Store, which keeps it up to date.".into()));
+    }
     if cfg!(target_os = "android") {
         return ("app", None);
     }
@@ -742,7 +754,7 @@ pub struct UpdateStatus {
     platform: Option<&'static str>,
     /// A newer version for this device, ready to install.
     available: Option<ReleaseView>,
-    /// `service`, `app` or `none`.
+    /// `service`, `app`, `store` or `none`.
     install: &'static str,
     install_note: Option<String>,
     /// Phones: the verified package the app hands to Android's installer.

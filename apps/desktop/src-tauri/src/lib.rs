@@ -28,7 +28,7 @@ struct Connection {
 #[cfg(desktop)]
 mod host {
     use super::Connection;
-    use nexus_common::runtime::{RUNTIME_FILE, RuntimeInfo, default_data_dir, program_stamp};
+    use nexus_common::runtime::{RUNTIME_FILE, RuntimeInfo, default_data_dir, installed_data_dir, program_stamp};
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -133,6 +133,14 @@ mod host {
             {
                 return Ok(to_connection(info));
             }
+        }
+        // The copy from the Microsoft Store has its own data, but the same
+        // port: both cannot run at once.
+        if nexus_common::store_app::is_store_app() && read_live_runtime(&installed_data_dir()).is_some() {
+            return Err("HearthDrive is already installed on this computer with its setup program, and that copy is \
+                running. Keep using that one, or uninstall it in Windows Settings › Apps to use this copy from the \
+                Microsoft Store instead, which starts fresh and needs to be set up and paired again."
+                .into());
         }
         spawn_service()?;
         for _ in 0..60 {
@@ -597,11 +605,25 @@ mod tray {
         tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app))
     }
 
+    /// Whether Windows started the copy from the Microsoft Store at sign-in
+    /// (a package's start-up task has no arguments to say so).
+    #[cfg(windows)]
+    fn started_at_sign_in() -> bool {
+        use windows::ApplicationModel::{Activation::ActivationKind, AppInstance};
+        nexus_common::store_app::is_store_app()
+            && AppInstance::GetActivatedEventArgs().and_then(|a| a.Kind()).is_ok_and(|k| k == ActivationKind::StartupTask)
+    }
+
+    #[cfg(not(windows))]
+    fn started_at_sign_in() -> bool {
+        false
+    }
+
     pub fn setup<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         load_settings(app.handle());
         // The window is made hidden (see tauri.conf.json), so it never
         // flashes when the app starts in the tray.
-        if !std::env::args().any(|a| a == HIDDEN_ARG) {
+        if !std::env::args().any(|a| a == HIDDEN_ARG) && !started_at_sign_in() {
             show_main(app.handle());
         }
         let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;

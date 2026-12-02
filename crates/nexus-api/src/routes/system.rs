@@ -218,13 +218,46 @@ fn autostart_entry() -> Option<String> {
 }
 
 /// Whether this service is registered to start when the user signs in.
+/// The start-up task in the Store package's manifest (its `TaskId`), which
+/// takes the place of the registry entry there.
+#[cfg(windows)]
+fn startup_task() -> windows::core::Result<windows::ApplicationModel::StartupTask> {
+    windows::ApplicationModel::StartupTask::GetAsync(&windows::core::HSTRING::from("HearthDriveStartup"))?.join()
+}
+
+#[cfg(windows)]
+fn write_startup_task(enabled: bool) -> Result<(), NexusError> {
+    use windows::ApplicationModel::StartupTaskState as State;
+    let failed = |e: windows::core::Error| NexusError::internal(format!("Windows refused the change: {}", e.message()));
+    let task = startup_task().map_err(failed)?;
+    if !enabled {
+        return task.Disable().map_err(failed);
+    }
+    let state = task.RequestEnableAsync().and_then(|wait| wait.join()).map_err(failed)?;
+    match state {
+        State::Enabled | State::EnabledByPolicy => Ok(()),
+        // Once turned off in Windows itself, only Windows can turn it on.
+        State::DisabledByUser => Err(NexusError::invalid(
+            "Starting at sign-in was turned off in Windows. Turn HearthDrive on in Windows Settings › Apps › Startup",
+        )),
+        _ => Err(NexusError::invalid("This computer's policy does not let HearthDrive start at sign-in")),
+    }
+}
+
 #[cfg(windows)]
 fn autostart_enabled() -> bool {
+    use windows::ApplicationModel::StartupTaskState as State;
+    if nexus_common::store_app::is_store_app() {
+        return startup_task().and_then(|t| t.State()).is_ok_and(|s| s == State::Enabled || s == State::EnabledByPolicy);
+    }
     autostart_entry().is_some()
 }
 
 #[cfg(windows)]
 fn write_autostart(enabled: bool) -> Result<(), NexusError> {
+    if nexus_common::store_app::is_store_app() {
+        return write_startup_task(enabled);
+    }
     let output = if enabled {
         reg(&["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &autostart_command()?, "/f"])?
     } else if autostart_enabled() {
@@ -245,6 +278,9 @@ fn write_autostart(enabled: bool) -> Result<(), NexusError> {
 /// elsewhere (a development build) leaves the installed one alone.
 #[cfg(windows)]
 pub fn refresh_autostart() {
+    if nexus_common::store_app::is_store_app() {
+        return; // The package's manifest says what to start.
+    }
     let (Some(entry), Ok(wanted), Ok(exe)) = (autostart_entry(), autostart_command(), std::env::current_exe()) else {
         return;
     };

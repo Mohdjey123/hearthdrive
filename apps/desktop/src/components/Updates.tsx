@@ -74,7 +74,7 @@ export function UpdateBanner() {
     androidBridge()?.installInBackground?.(quietPath)
   }, [quietPath])
 
-  if (!s || !ready || s.install === 'none' || dismissed === ready.version) return null
+  if (!s || !ready || s.install === 'none' || s.install === 'store' || dismissed === ready.version) return null
 
   const install = async () => {
     setBusy(true)
@@ -143,6 +143,16 @@ export function UpdateSettings() {
     } finally {
       setBusy(false)
     }
+  }
+
+  // Nothing to check or choose: the Store does it.
+  if (s.install === 'store') {
+    return (
+      <div className="space-y-1">
+        <div>HearthDrive {s.version}</div>
+        <div className="text-[12.5px] text-muted">{s.install_note}</div>
+      </div>
+    )
   }
 
   const state = s.downloading
