@@ -6,7 +6,7 @@ use crate::error::ApiResult;
 use crate::state::{AppState, SharedState};
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_security::Action;
 use nexus_vdrive::{CACHE_SETTING, CacheSettings, ENABLED_SETTING, PATH_SETTING, Status, check_path};
 use serde::Deserialize;
@@ -76,7 +76,7 @@ pub async fn set(
     user.require_person()?;
     user.require(Action::ManageStorage)?;
     if !peer.ip().is_loopback() {
-        return Err(NexusError::PermissionDenied("This can only be changed on the computer itself".into()).into());
+        return Err(Code::OnlyOnDevice.error().into());
     }
     let mut path = body.path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).map(PathBuf::from);
     if !body.enabled && path.is_none() {

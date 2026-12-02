@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { Children, useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { formatBytes } from '../lib/format'
+import { ErrorText } from './ErrorText'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 export { cx }
@@ -237,7 +238,11 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
 
 export function ErrorNote({ children }: { children: ReactNode }) {
   if (!children) return null
-  return <div className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger">{children}</div>
+  return (
+    <div className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+      {Children.map(children, (c) => (typeof c === 'string' ? <ErrorText text={c} /> : c))}
+    </div>
+  )
 }
 
 export function Modal({ title, open, onClose, children, footer, wide }: {

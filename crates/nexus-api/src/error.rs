@@ -5,7 +5,8 @@ use nexus_common::NexusError;
 use serde_json::json;
 
 /// Wraps [`NexusError`] so handlers can use `?` and return JSON errors:
-/// `{ "error": { "code": "...", "message": "..." } }`.
+/// `{ "error": { "code": "unavailable", "id": "HD-2001", "message": "..." } }`.
+/// `code` is the kind of error, for programs; `id` is the one people look up.
 #[derive(Debug)]
 pub struct ApiError(pub NexusError);
 
@@ -39,7 +40,7 @@ impl IntoResponse for ApiError {
             NexusError::Database(_) | NexusError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status.is_server_error() && status != StatusCode::BAD_GATEWAY {
-            tracing::error!(error = %e, "request failed");
+            tracing::error!(error = %e, id = %e.id(), "request failed");
         }
         let message = match e {
             NexusError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -50,6 +51,6 @@ impl IntoResponse for ApiError {
             }
             other => other.to_string(),
         };
-        (status, Json(json!({ "error": { "code": e.code(), "message": message } }))).into_response()
+        (status, Json(json!({ "error": { "code": e.code(), "id": e.id(), "message": message } }))).into_response()
     }
 }

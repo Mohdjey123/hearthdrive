@@ -24,7 +24,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use nexus_common::time::now_ms;
 use nexus_common::types::{FileEntry, Role};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_database::{NewShare, Share};
 use nexus_security::Action;
 use nexus_storage::paths;
@@ -228,7 +228,8 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
         let url = send_url(&s).await;
         let limits = share::send_limits(&url).await?;
         if file.size as u64 > limits.max_file_size {
-            return Err(NexusError::invalid(format!("This is larger than the Send service accepts ({})", human_size(limits.max_file_size))).into());
+            return Err(Code::SendTooLarge
+                .says(format!("This is larger than the Send service accepts ({})", human_size(limits.max_file_size))).into());
         }
         let expires = req.expires_secs.unwrap_or(86_400).clamp(60, limits.max_expire_seconds);
         let downloads = req.downloads.unwrap_or(1).clamp(1, limits.max_downloads.max(1));

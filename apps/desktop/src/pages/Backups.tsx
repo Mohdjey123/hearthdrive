@@ -8,6 +8,7 @@ import { formatBytes, formatRelative } from '../lib/format'
 import { PlacePicker } from './Sync'
 import { toast, toastError } from '../components/Toasts'
 import { ConfirmFields } from '../components/Security'
+import { ErrorText } from '../components/ErrorText'
 import { Badge, Button, EmptyState, ErrorNote, Field, IconButton, Input, Modal, PageHeader, Spinner, StatusDot, cx } from '../components/ui'
 
 const DEFAULT_SCHEDULE: BackupSchedule = { every_hours: 24, keep_last: 7, keep_daily: 14, keep_weekly: 8, keep_monthly: 12 }
@@ -337,7 +338,7 @@ function BackupCard({ set, onChanged }: { set: SnapshotSet; onChanged: () => voi
           </div>
         )}
       </div>
-      {set.last_error && <p className="mt-2 text-[12px] break-words text-danger">{set.last_error}</p>}
+      {set.last_error && <p className="mt-2 text-[12px] break-words text-danger"><ErrorText text={set.last_error} /></p>}
 
       {browsing && <SnapshotBrowser set={set} onClose={() => setBrowsing(false)} />}
       {showKey && <ShowRecoveryKey set={set} onClose={() => setShowKey(false)} />}

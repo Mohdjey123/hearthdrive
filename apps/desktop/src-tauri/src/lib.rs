@@ -28,6 +28,7 @@ struct Connection {
 #[cfg(desktop)]
 mod host {
     use super::Connection;
+    use nexus_common::Code;
     use nexus_common::runtime::{RUNTIME_FILE, RuntimeInfo, default_data_dir, installed_data_dir, program_stamp};
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
@@ -49,10 +50,7 @@ mod host {
         if candidate.is_file() {
             Ok(candidate)
         } else {
-            Err(format!(
-                "The HearthDrive background service was not found at {}. Build it with `cargo build -p nexus-core`.",
-                candidate.display()
-            ))
+            Err(Code::ServiceMissing.text(&[("path", &candidate.display())]))
         }
     }
 
@@ -66,7 +64,7 @@ mod host {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
-        command.spawn().map(|_| ()).map_err(|e| format!("Could not start the HearthDrive service: {e}"))
+        command.spawn().map(|_| ()).map_err(|e| Code::ServiceNotStarted.text(&[("why", &e)]))
     }
 
     /// Whether the running service is the program next to this app, as it
@@ -137,10 +135,7 @@ mod host {
         // The copy from the Microsoft Store has its own data, but the same
         // port: both cannot run at once.
         if nexus_common::store_app::is_store_app() && read_live_runtime(&installed_data_dir()).is_some() {
-            return Err("HearthDrive is already installed on this computer with its setup program, and that copy is \
-                running. Keep using that one, or uninstall it in Windows Settings › Apps to use this copy from the \
-                Microsoft Store instead, which starts fresh and needs to be set up and paired again."
-                .into());
+            return Err(Code::OtherCopyRunning.text(&[]));
         }
         spawn_service()?;
         for _ in 0..60 {
@@ -149,10 +144,7 @@ mod host {
                 return Ok(to_connection(info));
             }
         }
-        Err(format!(
-            "The HearthDrive service did not start in time. Its logs are in {}",
-            data_dir.join("logs").display()
-        ))
+        Err(Code::ServiceSlow.text(&[("path", &data_dir.join("logs").display())]))
     }
 
     pub async fn connection(_app: tauri::AppHandle) -> Result<Connection, String> {
@@ -174,6 +166,7 @@ mod host {
 mod host {
     use super::Connection;
     use nexus_common::runtime::{RUNTIME_FILE, RuntimeInfo};
+    use nexus_common::{Code, without_code};
     use nexus_core::Config;
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
@@ -276,11 +269,11 @@ mod host {
             }
             let fresh_error = std::fs::metadata(&error_file).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
             if fresh_error && let Ok(e) = std::fs::read_to_string(&error_file) {
-                return Err(format!("HearthDrive could not start: {}", e.trim()));
+                return Err(Code::ServiceNotStarted.says(format!("HearthDrive could not start: {}", without_code(e.trim()))).to_string());
             }
             std::thread::sleep(Duration::from_millis(125));
         }
-        Err("HearthDrive did not start in time".into())
+        Err(Code::ServiceSlow.says("HearthDrive did not start in time").to_string())
     }
 
     pub async fn connection(app: tauri::AppHandle) -> Result<Connection, String> {

@@ -19,7 +19,7 @@ use crate::state::SharedState;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_common::types::{Role, User};
 use nexus_security::{Action, hash_password};
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ fn validate_password(password: &str) -> Result<(), NexusError> {
     if password.chars().count() >= 8 {
         Ok(())
     } else {
-        Err(NexusError::invalid("Use a password of at least 8 characters"))
+        Err(Code::PasswordTooShort.error())
     }
 }
 
@@ -145,7 +145,7 @@ pub async fn update(
             return Err(NexusError::PermissionDenied("Only an owner can make someone an owner".into()).into());
         }
         if matches!(target.role, Role::Owner) && !matches!(role, Role::Owner) && s.db.count_owners().await? <= 1 {
-            return Err(NexusError::Conflict("This is the only owner. Make someone else an owner first.".into()).into());
+            return Err(Code::LastOwner.error().into());
         }
     }
     let access = if req.all_roots == Some(true) || req.allowed_roots.is_some() {
@@ -173,7 +173,7 @@ pub async fn update(
             return Err(NexusError::invalid("You cannot lock your own account").into());
         }
         if matches!(target.role, Role::Owner) && !s.db.user_locked(&id).await? && s.db.count_unlocked_owners().await? <= 1 {
-            return Err(NexusError::Conflict("This is the only owner who can sign in. It cannot be locked.".into()).into());
+            return Err(Code::LastOwner.says("This is the only owner who can sign in. It cannot be locked.").into());
         }
     }
     if req.two_factor == Some(true) {
@@ -224,7 +224,7 @@ pub async fn remove(State(s): State<SharedState>, user: AuthUser, Path(id): Path
             return Err(NexusError::PermissionDenied("Only an owner can remove an owner".into()).into());
         }
         if s.db.count_owners().await? <= 1 {
-            return Err(NexusError::Conflict("The only owner cannot be removed".into()).into());
+            return Err(Code::LastOwner.says("The only owner cannot be removed").into());
         }
     }
     s.db.delete_user(&id).await?;

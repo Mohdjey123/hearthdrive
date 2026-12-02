@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { CheckCircle2, AlertCircle, X } from 'lucide-react'
+import { ErrorText } from './ErrorText'
 import { Progress, cx } from './ui'
 
 interface Toast { id: number; message: string; tone: 'success' | 'error' }
@@ -13,10 +14,19 @@ export function toast(message: string, tone: Toast['tone'] = 'success') {
   const id = ++seq
   toasts = [...toasts, { id, message, tone }]
   emit()
-  setTimeout(() => {
-    toasts = toasts.filter((t) => t.id !== id)
-    emit()
-  }, tone === 'error' ? 6000 : 3200)
+  timers.set(id, setTimeout(() => closeToast(id), tone === 'error' ? 6000 : 3200))
+}
+
+const timers = new Map<number, ReturnType<typeof setTimeout>>()
+
+/** Someone is reading it: it stays until they close it. */
+const keepToast = (id: number) => clearTimeout(timers.get(id))
+
+function closeToast(id: number) {
+  clearTimeout(timers.get(id))
+  timers.delete(id)
+  toasts = toasts.filter((t) => t.id !== id)
+  emit()
 }
 
 export const toastError = (e: unknown) => toast(e instanceof Error ? e.message : String(e), 'error')
@@ -107,7 +117,18 @@ export function Toasts() {
           ) : (
             <CheckCircle2 className="mt-px size-4 shrink-0 text-accent" />
           )}
-          <span className="min-w-0 break-words">{t.message}</span>
+          {t.tone === 'error' ? (
+            <>
+              <span className="min-w-0 flex-1 break-words" onClickCapture={() => keepToast(t.id)}>
+                <ErrorText text={t.message} />
+              </span>
+              <button aria-label="Close" onClick={() => closeToast(t.id)} className="nx-icon-btn -my-0.5 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg">
+                <X className="size-3.5" />
+              </button>
+            </>
+          ) : (
+            <span className="min-w-0 break-words">{t.message}</span>
+          )}
         </div>
       ))}
     </div>

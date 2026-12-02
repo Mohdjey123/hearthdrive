@@ -1,5 +1,7 @@
 // Typed client for the nexus-service `/api/v1` API.
 
+import { withErrorCode } from '../lib/errors'
+
 export type Availability =
   | 'online' | 'offline' | 'synchronizing' | 'downloading' | 'uploading' | 'missing' | 'error'
 
@@ -874,8 +876,10 @@ export interface ActivityEntry {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
-  constructor(status: number, code: string, message: string) {
-    super(message)
+  /** `code` is the kind of error, `id` the one people look up (HD-2001),
+   *  which is put at the end of the message. */
+  constructor(status: number, code: string, message: string, id?: string | null) {
+    super(withErrorCode(message, code, id))
     this.status = status
     this.code = code
   }
@@ -966,18 +970,20 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
-    throw new ApiError(0, 'unreachable', 'The HearthDrive service is not reachable')
+    throw new ApiError(0, 'unreachable', 'The HearthDrive service is not reachable', 'HD-7001')
   }
   if (!res.ok) {
     let code = 'error'
+    let id: string | undefined
     let message = res.statusText || `Request failed (${res.status})`
     try {
       const j = await res.json()
       code = j.error?.code ?? code
+      id = j.error?.id
       message = j.error?.message ?? message
     } catch { /* not JSON */ }
     if (res.status === 401 && !path.startsWith('/auth/login')) unauthorizedHandler?.()
-    throw new ApiError(res.status, code, message)
+    throw new ApiError(res.status, code, message, id)
   }
   if (res.status === 204) return undefined as T
   // 202 Accepted may or may not carry a body (a started job does).
@@ -993,12 +999,12 @@ async function requestJson<T>(method: string, path: string, body?: unknown): Pro
   try {
     res = await fetch(`${conn.baseUrl}/api/v1${path}`, { method, headers, body: JSON.stringify(body) })
   } catch {
-    throw new ApiError(0, 'unreachable', 'The HearthDrive service is not reachable')
+    throw new ApiError(0, 'unreachable', 'The HearthDrive service is not reachable', 'HD-7001')
   }
   const j = await res.json().catch(() => null)
   if (!res.ok) {
     if (res.status === 401) unauthorizedHandler?.()
-    throw new ApiError(res.status, j?.error?.code ?? 'error', j?.error?.message ?? `Request failed (${res.status})`)
+    throw new ApiError(res.status, j?.error?.code ?? 'error', j?.error?.message ?? `Request failed (${res.status})`, j?.error?.id)
   }
   return j as T
 }
@@ -1278,9 +1284,9 @@ function putPiece(url: string, blob: Blob, onProgress: (loaded: number) => void,
       let body: any = null
       try { body = JSON.parse(xhr.responseText) } catch { /* empty */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body)
-      else reject(new ApiError(xhr.status, body?.error?.code ?? 'error', body?.error?.message ?? `Upload failed (${xhr.status})`))
+      else reject(new ApiError(xhr.status, body?.error?.code ?? 'error', body?.error?.message ?? `Upload failed (${xhr.status})`, body?.error?.id))
     }
-    xhr.onerror = () => reject(new ApiError(0, 'unreachable', 'Connection lost during upload'))
+    xhr.onerror = () => reject(new ApiError(0, 'unreachable', 'Connection lost during upload', 'HD-4003'))
     xhr.onabort = () => reject(new ApiError(0, 'cancelled', 'Cancelled'))
     xhr.send(blob)
   })
@@ -1388,9 +1394,9 @@ function uploadWhole(
       let body: any = null
       try { body = JSON.parse(xhr.responseText) } catch { /* empty */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body)
-      else reject(new ApiError(xhr.status, body?.error?.code ?? 'error', body?.error?.message ?? `Upload failed (${xhr.status})`))
+      else reject(new ApiError(xhr.status, body?.error?.code ?? 'error', body?.error?.message ?? `Upload failed (${xhr.status})`, body?.error?.id))
     }
-    xhr.onerror = () => reject(new ApiError(0, 'unreachable', 'Connection lost during upload'))
+    xhr.onerror = () => reject(new ApiError(0, 'unreachable', 'Connection lost during upload', 'HD-4003'))
     xhr.onabort = () => reject(new ApiError(0, 'cancelled', 'Cancelled'))
     xhr.send(file)
   })

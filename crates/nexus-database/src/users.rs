@@ -1,6 +1,6 @@
 use crate::Database;
 use nexus_common::types::{Role, User};
-use nexus_common::{NexusError, Result, new_id, time::now_ms};
+use nexus_common::{Code, NexusError, Result, new_id, time::now_ms};
 
 /// A user row with their allowed storage and password hash.
 type CredentialRow = (String, String, Role, i64, Option<String>, Option<String>);
@@ -83,7 +83,7 @@ impl Database {
         .execute(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
-            return Err(NexusError::Conflict(format!("The name \"{username}\" is already taken")));
+            return Err(Code::NameTaken.with(&[("name", &username)]));
         }
         Ok(User { id, username: username.to_string(), role, created_at: now, allowed_roots: None })
     }

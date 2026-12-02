@@ -15,7 +15,7 @@ use axum::http::{Request, header};
 use axum::response::{IntoResponse, Response};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use nexus_common::NexusError;
+use nexus_common::Code;
 use nexus_devices::signing::HDR_DEVICE;
 use nexus_network::{Connection, key_string};
 use std::convert::Infallible;
@@ -76,7 +76,7 @@ fn admissible<B>(req: &Request<B>) -> bool {
 
 async fn handle(app: Router, remote: String, req: Request<Incoming>) -> Response {
     if !admissible(&req) {
-        return ApiError::from(NexusError::PermissionDenied("Not available to other devices".into())).into_response();
+        return ApiError::from(Code::NotForOtherDevices.error()).into_response();
     }
     let mut req = req.map(Body::new);
     req.extensions_mut().insert(ConnectInfo(synthetic_addr(&remote)));

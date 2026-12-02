@@ -48,7 +48,7 @@ use http_body_util::BodyExt;
 use nexus_common::events::Event;
 use nexus_common::store_app::is_store_app;
 use nexus_common::time::now_ms;
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_devices::release::{self, PLATFORMS, Release, SignedRelease, is_newer};
 use nexus_security::Action;
 use serde::{Deserialize, Serialize};
@@ -458,7 +458,7 @@ fn web() -> &'static reqwest::Client {
 }
 
 fn web_error(e: reqwest::Error) -> NexusError {
-    NexusError::PeerUnreachable(format!("GitHub could not be reached ({})", e.without_url()))
+    Code::GithubUnreachable.with(&[("why", &e.without_url())])
 }
 
 /// Where a release's package is downloaded: the GitHub release it was
@@ -600,7 +600,7 @@ async fn start_installer(s: &AppState, reopen: bool) -> Result<Release> {
     let hash = tokio::task::spawn_blocking(move || hash_file(&check)).await.map_err(NexusError::internal)??;
     if hash != release.blake3 {
         let _ = std::fs::remove_file(&package);
-        return Err(NexusError::invalid("The update package was changed on disk, so it was removed"));
+        return Err(Code::UpdateTampered.error());
     }
     let mut args = vec!["/P", "/UPDATE"];
     if reopen {

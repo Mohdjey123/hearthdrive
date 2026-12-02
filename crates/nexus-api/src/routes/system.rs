@@ -7,7 +7,7 @@ use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use nexus_common::time::now_ms;
 use nexus_common::types::ActivityEntry;
-use nexus_common::{NexusError, VERSION};
+use nexus_common::{Code, NexusError, VERSION};
 use super::security::{LoginReply, SessionResponse, after_password, issue_session, log_failed};
 use nexus_security::{hash_password, hash_token, token_matches, verify_password};
 use serde::Deserialize;
@@ -65,7 +65,7 @@ pub async fn setup(
     let username = req.username.trim();
     validate_username(username)?;
     if req.password.chars().count() < 8 {
-        return Err(NexusError::invalid("Use a password of at least 8 characters").into());
+        return Err(Code::PasswordTooShort.error().into());
     }
     let password = req.password.clone();
     let hash = tokio::task::spawn_blocking(move || hash_password(&password))
@@ -75,7 +75,7 @@ pub async fn setup(
         .db
         .create_first_owner(username, &hash)
         .await?
-        .ok_or_else(|| NexusError::Conflict("This node is already set up".into()))?;
+        .ok_or_else(|| Code::AlreadySetUp.error())?;
     s.db.rename_device(&s.node.device_id, node_name).await?;
 
     let caller = crate::auth::AuthUser {
@@ -237,9 +237,7 @@ fn write_startup_task(enabled: bool) -> Result<(), NexusError> {
     match state {
         State::Enabled | State::EnabledByPolicy => Ok(()),
         // Once turned off in Windows itself, only Windows can turn it on.
-        State::DisabledByUser => Err(NexusError::invalid(
-            "Starting at sign-in was turned off in Windows. Turn HearthDrive on in Windows Settings › Apps › Startup",
-        )),
+        State::DisabledByUser => Err(Code::StartupTurnedOff.error()),
         _ => Err(NexusError::invalid("This computer's policy does not let HearthDrive start at sign-in")),
     }
 }
@@ -330,7 +328,7 @@ pub async fn set_autostart(
     user.require_person()?;
     user.require(nexus_security::Action::ManageStorage)?;
     if !peer.ip().is_loopback() {
-        return Err(NexusError::PermissionDenied("This can only be changed on the computer itself".into()).into());
+        return Err(Code::OnlyOnDevice.error().into());
     }
     let enabled = body.enabled;
     tokio::task::spawn_blocking(move || write_autostart(enabled)).await.map_err(NexusError::internal)??;

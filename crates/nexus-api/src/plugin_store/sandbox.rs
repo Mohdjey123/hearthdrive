@@ -5,7 +5,7 @@
 
 use super::Access;
 use nexus_common::types::StorageRoot;
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_storage::paths;
 use std::io::Write;
 use std::path::PathBuf;
@@ -62,7 +62,7 @@ impl Sandbox {
             return Err(NexusError::PermissionDenied(format!("This plugin was not allowed to {}", access.verb())));
         }
         if access != Access::Read && self.root.read_only {
-            return Err(NexusError::PermissionDenied(format!("{} is read-only", self.root.name)));
+            return Err(Code::StorageReadOnly.with(&[("storage", &self.root.name)]));
         }
         Ok(())
     }
@@ -159,7 +159,7 @@ impl Sandbox {
         let (from, to) = (self.path(&rel)?, self.path(&new_rel)?);
         let case_only = new_rel.to_lowercase() == rel.to_lowercase();
         if !case_only && to.symlink_metadata().is_ok() {
-            return Err(NexusError::Conflict(format!("\"{new_name}\" already exists")));
+            return Err(Code::AlreadyExists.with(&[("name", &new_name)]));
         }
         std::fs::rename(&from, &to)?;
         self.renamed.push((rel, new_rel.clone()));

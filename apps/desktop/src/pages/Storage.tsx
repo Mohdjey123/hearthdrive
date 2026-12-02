@@ -6,6 +6,7 @@ import { navigate, type Route } from '../hooks/useRoute'
 import { formatBytes, formatCount, formatRelative } from '../lib/format'
 import { AddStorageForm } from '../components/AddStorage'
 import { toast, toastError } from '../components/Toasts'
+import { ErrorText } from '../components/ErrorText'
 import { Badge, Button, EmptyState, IconButton, Modal, PageHeader, Progress, ProgressBar, Spinner, StatusDot } from '../components/ui'
 import { rootStatusText, rootTone } from './Overview'
 
@@ -95,7 +96,7 @@ export function Storage({ route }: { route: Route }) {
             {peers.length ? 'Pick a paired computer above to see its folders and drives.' : 'Pair this phone with a computer to see its storage here.'}
           </EmptyState>
         ) : roots.error ? (
-          <div className="p-4 text-[13px] text-danger">{roots.error.message}</div>
+          <div className="p-4 text-[13px] text-danger"><ErrorText text={roots.error.message} /></div>
         ) : roots.loading && !roots.data ? (
           <div className="p-6"><Spinner /></div>
         ) : list.length === 0 ? (
@@ -160,7 +161,7 @@ export function Storage({ route }: { route: Route }) {
                     )}
                     {r.scan?.error && r.online && (
                       <div className="mt-2 pl-6 text-[12px] text-warn">
-                        {r.scan.error}
+                        <ErrorText text={r.scan.error} />
                         {r.scan.completed_at && ` · last scan ${formatRelative(r.scan.completed_at)}`}
                       </div>
                     )}

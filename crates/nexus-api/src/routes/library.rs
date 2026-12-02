@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_common::time::now_ms;
 use nexus_database::{FileTag, LibraryFilter, MediaItem, MusicAlbum, Playback, TagCount};
 use nexus_security::Action;
@@ -200,7 +200,7 @@ pub async fn stream(State(s): State<SharedState>, Path(id): Path<String>, Query(
         user.require_access(&file.root_id, &file.relative_path, Need::Read)?;
     }
     let Some(exe) = ffmpeg() else {
-        return Err(NexusError::Unavailable("Converting videos needs ffmpeg installed on this computer".into()).into());
+        return Err(Code::FfmpegMissing.error().into());
     };
     let root = s.db.get_root(&file.root_id).await?;
     s.storage.ensure_online(&root)?;

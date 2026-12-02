@@ -20,7 +20,7 @@ use crate::state::SharedState;
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_common::time::now_ms;
 use nexus_common::types::{ActivityEntry, User};
 use nexus_database::{Passkey, SessionInfo};
@@ -127,7 +127,7 @@ async fn slow_down() {
 /// The account a request acts for (the owner, for the app itself).
 fn account(user: &AuthUser) -> Result<&str, NexusError> {
     if user.device_id.is_some() {
-        return Err(NexusError::PermissionDenied("Paired devices cannot do this".into()));
+        return Err(Code::NotForDevices.error());
     }
     user.user_id.as_deref().ok_or_else(|| NexusError::invalid("Set up an account first"))
 }
@@ -148,7 +148,7 @@ pub(crate) async fn confirm_identity(s: &SharedState, user: &AuthUser, ip: IpAdd
         s.throttle.fail(ip);
         s.security.code_failures.fail(user_id);
         slow_down().await;
-        return Err(NexusError::PermissionDenied("That password is not right".into()).into());
+        return Err(Code::WrongPassword.error().into());
     }
     if two_factor_on(s, &user_id).await? {
         let code = code.map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| NexusError::invalid("Enter a code from your authenticator app"))?;
@@ -156,7 +156,7 @@ pub(crate) async fn confirm_identity(s: &SharedState, user: &AuthUser, ip: IpAdd
             s.throttle.fail(ip);
             s.security.code_failures.fail(user_id);
             slow_down().await;
-            return Err(NexusError::PermissionDenied("That code is not right".into()).into());
+            return Err(Code::WrongCode.error().into());
         }
     }
     Ok(())
@@ -206,7 +206,7 @@ pub(crate) async fn log_failed(s: &SharedState, who: Option<&User>, typed: &str,
 }
 
 fn locked() -> NexusError {
-    NexusError::PermissionDenied("This account is locked. Ask an owner to unlock it.".into())
+    Code::AccountLocked.error()
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +260,7 @@ pub async fn login_code(
         s.security.code_failures.fail(user_id.to_string());
         log_failed(&s, Some(&user), "", "wrong code").await;
         slow_down().await;
-        return Err(NexusError::PermissionDenied("That code is not right".into()).into());
+        return Err(Code::WrongCode.error().into());
     };
     if s.db.user_locked(user_id).await? {
         return Err(locked().into());
@@ -479,10 +479,9 @@ pub async fn enable_two_factor(
     let Some(step) = totp::verify(&secret, &req.code, now_ms() / 1000, None) else {
         s.security.code_failures.fail(user_id);
         slow_down().await;
-        return Err(NexusError::PermissionDenied(
-            "That code is not right. Check the app shows HearthDrive and that your phone sets its clock automatically.".into(),
-        )
-        .into());
+        return Err(Code::WrongCode
+            .says("That code is not right. Check the app shows HearthDrive and that your phone sets its clock automatically.")
+            .into());
     };
     let codes = totp::recovery_codes();
     s.db.enable_totp(&user_id, step, &hashed(&codes)).await?;

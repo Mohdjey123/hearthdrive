@@ -39,7 +39,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_database::{Fingerprints, NewSyncPair, StateChange, SyncPair, SyncState};
 use nexus_security::Action;
 use nexus_storage::paths;
@@ -333,7 +333,7 @@ async fn acting_user(s: &AppState, pair: &SyncPair) -> Result<AuthUser> {
         .db
         .find_credentials(&pair.created_by)
         .await?
-        .ok_or_else(|| NexusError::PermissionDenied(format!("{} no longer has an account here", pair.created_by)))?;
+        .ok_or_else(|| Code::AccountGone.with(&[("person", &pair.created_by)]))?;
     Ok(AuthUser::person(user))
 }
 
@@ -367,7 +367,7 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
     let root = s.db.get_root(&pair.local_root_id).await?;
     s.storage.ensure_online(&root)?;
     if s.indexer.is_scanning(&root.id) {
-        return Err(NexusError::Unavailable(format!("Waiting for {} to finish indexing", root.name)));
+        return Err(Code::WaitingForIndex.with(&[("storage", &root.name)]));
     }
     let mut local = to_map(tree_of(s, &root.id, &pair.local_path).await?);
     let mut remote = to_map(mover.tree(&remote_side, &pair.remote_root_id, &pair.remote_path).await?);

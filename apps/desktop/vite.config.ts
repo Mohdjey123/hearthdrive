@@ -10,6 +10,8 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // The error catalog is in crates/nexus-common.
+    fs: { allow: ['../..'] },
   },
   build: {
     target: 'es2022',

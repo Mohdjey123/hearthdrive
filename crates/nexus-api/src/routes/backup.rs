@@ -33,7 +33,7 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode};
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_database::{Backup, NewBackup};
 use nexus_security::Action;
 use nexus_storage::paths;
@@ -147,7 +147,7 @@ async fn acting_user(s: &AppState, username: &str) -> Result<AuthUser> {
         .db
         .find_credentials(username)
         .await?
-        .ok_or_else(|| NexusError::PermissionDenied(format!("{username} no longer has an account here")))?;
+        .ok_or_else(|| Code::AccountGone.with(&[("person", &username)]))?;
     Ok(AuthUser::person(user))
 }
 
@@ -178,7 +178,7 @@ async fn run_backup(s: &AppState, backup: &Backup) -> Result<String> {
     let found = tokio::task::spawn_blocking(move || scan(&media, &sources, now))
         .await
         .map_err(NexusError::internal)?
-        .map_err(|_| NexusError::PermissionDenied("HearthDrive is not allowed to read your photos and videos".into()))?;
+        .map_err(|_| Code::PhotosNotAllowed.error())?;
     let done = s.db.backed_up(&backup.id).await?;
     let todo: Vec<&Found> = found.iter().filter(|f| done.get(&f.rel) != Some(&f.fingerprint())).collect();
     if todo.is_empty() {

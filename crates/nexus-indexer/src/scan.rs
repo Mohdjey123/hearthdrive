@@ -2,7 +2,7 @@ use crate::Indexer;
 use nexus_common::events::Event;
 use nexus_common::time::{now_ms, system_time_ms};
 use nexus_common::types::{NewEntry, ScanState, StorageRoot};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_storage::paths;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ impl Indexer {
     /// that were not seen. Metadata only; hashing happens later.
     pub async fn scan_root(self: &Arc<Self>, root: &StorageRoot) -> Result<ScanSummary> {
         if !self.active_scans.lock().unwrap().insert(root.id.clone()) {
-            return Err(NexusError::Conflict("A scan is already running for this root".into()));
+            return Err(Code::ScanRunning.error());
         }
         let _guard = ActiveGuard { set: &self.active_scans, id: root.id.clone() };
 
@@ -129,7 +129,7 @@ impl Indexer {
             state.error = Some("The storage location is not connected".into());
             self.db.set_scan_state(&state).await?;
             self.events.emit(Event::StorageChanged { root_id: root.id.clone() });
-            return Err(NexusError::Unavailable(format!("{} is offline", root.name)));
+            return Err(Code::StorageOffline.with(&[("storage", &root.name)]));
         }
 
         self.db.set_scan_state(&state).await?;

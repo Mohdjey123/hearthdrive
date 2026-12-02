@@ -6,6 +6,7 @@ import { JobProgress } from '../components/JobProgress'
 import { followJob, reloadJobs, useJobFor } from '../hooks/useJobs'
 import { formatBytes, formatDate, formatRelative } from '../lib/format'
 import { toast, toastError } from '../components/Toasts'
+import { ErrorText } from '../components/ErrorText'
 import { Badge, Button, EmptyState, ErrorNote, Field, IconButton, Modal, PageHeader, Spinner, StatusDot, cx } from '../components/ui'
 import { PlacePicker } from './Sync'
 
@@ -195,7 +196,7 @@ function CopyRow({ copy, onChanged }: { copy: SyncPair; onChanged: () => void })
         )}
       </div>
       {job && <JobProgress job={job} className="mt-2.5" />}
-      {copy.last_error && <p className="mt-2 text-[12px] break-words text-danger">{copy.last_error}</p>}
+      {copy.last_error && <p className="mt-2 text-[12px] break-words text-danger"><ErrorText text={copy.last_error} /></p>}
       {showKept && <KeptFiles copy={copy} onClose={() => setShowKept(false)} />}
       <Modal
         open={removing}

@@ -7,6 +7,7 @@ import { reloadJobs, useJobFor } from '../hooks/useJobs'
 import { formatRelative } from '../lib/format'
 import { FolderPicker } from '../components/FilePreview'
 import { toast, toastError } from '../components/Toasts'
+import { ErrorText } from '../components/ErrorText'
 import { Badge, Button, EmptyState, ErrorNote, Field, IconButton, Modal, PageHeader, Spinner, StatusDot, cx } from '../components/ui'
 
 const MODES: { mode: SyncMode; label: string; detail: string }[] = [
@@ -80,7 +81,7 @@ function PairCard({ pair, onChanged }: { pair: SyncPair; onChanged: () => void }
         </span>
       </div>
       {job && <JobProgress job={job} className="mt-3" />}
-      {pair.last_error && <p className="mt-2 text-[12px] break-words text-danger">{pair.last_error}</p>}
+      {pair.last_error && <p className="mt-2 text-[12px] break-words text-danger"><ErrorText text={pair.last_error} /></p>}
       <Modal
         open={confirm}
         onClose={() => setConfirm(false)}

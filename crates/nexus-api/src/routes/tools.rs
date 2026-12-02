@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use nexus_common::time::now_ms;
 use nexus_common::types::{FileEntry, Role, StorageRoot};
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_security::Action;
 use nexus_storage::{ConflictPolicy, paths};
 use serde::{Deserialize, Serialize};
@@ -321,7 +321,7 @@ async fn archive_file(s: &AppState, user: &AuthUser, id: &str) -> ApiResult<(Fil
     let file = s.db.get_file(id).await?;
     user.require_access(&file.root_id, &file.relative_path, Need::Read)?;
     let format = Format::of(&file.filename)
-        .ok_or_else(|| NexusError::invalid("HearthDrive can open .zip, .7z, .tar and .tar.gz archives"))?;
+        .ok_or_else(|| Code::ArchiveType.error())?;
     let root = s.db.get_root(&file.root_id).await?;
     s.storage.ensure_online(&root)?;
     let path = s.storage.resolve(&root, &file.relative_path)?;
@@ -355,7 +355,7 @@ pub async fn extract(
     let (parent, _) = paths::split_parent(&file.relative_path);
     user.require_access(&root.id, &parent, Need::Add)?;
     if root.read_only {
-        return Err(NexusError::PermissionDenied(format!("{} is read-only", root.name)).into());
+        return Err(Code::StorageReadOnly.with(&[("storage", &root.name)]).into());
     }
     let listing = {
         let path = path.clone();
@@ -366,13 +366,13 @@ pub async fn extract(
     if let Some(space) = nexus_storage::drives::space_for(&path)
         && listing.total_size.saturating_add(256 << 20) > space.available_bytes
     {
-        return Err(NexusError::InsufficientStorage(format!(
-            "Extracting needs {} MB and {} has {} MB free",
-            listing.total_size >> 20,
-            root.name,
-            space.available_bytes >> 20
-        ))
-        .into());
+        return Err(Code::NoRoomToExtract
+            .with(&[
+                ("needed", &(listing.total_size >> 20)),
+                ("storage", &root.name),
+                ("free", &(space.available_bytes >> 20)),
+            ])
+            .into());
     }
     // A new folder named after the archive ("Photos (1)" if taken).
     let stem = format.stem(&file.filename);
@@ -464,7 +464,7 @@ async fn check_host(url: &reqwest::Url, may_reach_lan: bool) -> Result<(), Nexus
         .map_err(|_| NexusError::invalid(format!("{host} could not be found")))?
         .collect();
     if addrs.is_empty() || addrs.iter().any(|a| blocked(a.ip(), may_reach_lan)) {
-        return Err(NexusError::PermissionDenied(format!("HearthDrive does not download from {host}")));
+        return Err(Code::PrivateAddress.with(&[("host", &host)]));
     }
     Ok(())
 }

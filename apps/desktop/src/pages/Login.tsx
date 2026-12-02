@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, Fingerprint } from 'lucide-react'
-import { api } from '../services/api'
+import { api, ApiError } from '../services/api'
 import { useSession } from '../stores/session'
 import { Logo } from '../components/Sidebar'
 import { Button, ErrorNote, Field, Input } from '../components/ui'
@@ -30,7 +30,7 @@ export function Login({ nodeName }: { nodeName: string }) {
       }
       await signIn(reply.token)
     } catch (err) {
-      setError(err instanceof Error && err.message !== 'authentication required' ? err.message : 'Incorrect username or password')
+      setError(err instanceof ApiError && err.code === 'unauthorized' ? 'Incorrect username or password (HD-1011)' : err instanceof Error ? err.message : String(err))
       setBusy(null)
     }
   }

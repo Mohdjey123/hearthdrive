@@ -163,6 +163,7 @@ async fn tokens_only(req: Request, next: Next) -> Response {
                 StatusCode::UNAUTHORIZED,
                 axum::Json(serde_json::json!({ "error": {
                     "code": "unauthorized",
+                    "id": nexus_common::catalog::general("unauthorized"),
                     "message": "Use a token for programs: Authorization: Bearer nxt_…",
                 } })),
             )

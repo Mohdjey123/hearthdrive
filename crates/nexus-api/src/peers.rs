@@ -16,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
 use nexus_common::types::{Device, Role};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result, catalog, without_code};
 use nexus_database::NewPeer;
 use nexus_devices::invite::{hello_message, status_message};
 use nexus_devices::signing::{HDR_ACTING_ROLE, HDR_ACTING_ROOTS, HDR_ACTING_USER, HDR_DEVICE, HDR_NONCE, HDR_SIGNATURE, HDR_TIMESTAMP};
@@ -54,7 +54,7 @@ pub struct Target {
 impl Target {
     pub fn of(device: &Device) -> Result<Self> {
         if device.blocked_at.is_some() {
-            return Err(NexusError::PermissionDenied(format!("{} is blocked. Unblock it on the Devices page first.", device.name)));
+            return Err(Code::DeviceBlocked.with(&[("device", &device.name)]));
         }
         let key = device
             .public_key
@@ -100,7 +100,7 @@ impl PeerClient {
     /// Opens a stream to `target`, reconnecting once if a cached connection
     /// turned out to be dead.
     async fn open(&self, target: &Target) -> Result<(SendStream, RecvStream)> {
-        let unreachable = |e: String| NexusError::PeerUnreachable(format!("{} is not reachable right now ({e})", target.name));
+        let unreachable = |e: String| Code::DeviceUnreachable.with(&[("device", &target.name), ("why", &e)]);
         for attempt in 0..2 {
             let conn = self.p2p.connect(target.key, &target.hints).await.map_err(unreachable)?;
             match conn.open_bi().await {
@@ -171,7 +171,7 @@ impl PeerClient {
                 }
             });
             sender.send_request(request).await.map_err(|e| {
-                NexusError::PeerUnreachable(format!("{} did not answer ({e})", target.name))
+                Code::DeviceBroke.with(&[("device", &target.name), ("why", &e)])
             })
         };
         match tokio::time::timeout(timeout, exchange).await {
@@ -182,7 +182,7 @@ impl PeerClient {
             }
             Err(_) => {
                 self.p2p.forget(&target.key);
-                Err(NexusError::PeerUnreachable(format!("{} did not answer in time", target.name)))
+                Err(Code::DeviceNoAnswer.with(&[("device", &target.name)]))
             }
         }
     }
@@ -258,7 +258,17 @@ pub(crate) fn peer_error(name: &str, status: axum::http::StatusCode, body: &[u8]
     struct Inner {
         code: String,
         message: String,
+        /// Devices before 0.1.26 do not send it.
+        #[serde(default)]
+        id: Option<String>,
     }
+    // These kinds become another kind here, so the device's own code is kept.
+    let with_id = |message: String, id: Option<String>| match id {
+        Some(id) if catalog::code_in(&message).is_none() && catalog::code_in(&format!("({id})")) == Some(&id) => {
+            format!("{name}: {message} ({id})")
+        }
+        _ => format!("{name}: {message}"),
+    };
     match serde_json::from_slice::<Body>(body) {
         Ok(b) => match b.error.code.as_str() {
             // The message already ends in "not found"; NotFound adds it again.
@@ -273,9 +283,9 @@ pub(crate) fn peer_error(name: &str, status: axum::http::StatusCode, body: &[u8]
             "insufficient_storage" => NexusError::InsufficientStorage(format!("{name}: {}", b.error.message)),
             // Worth trying again: the device is busy, offline or had a hiccup.
             "peer_unreachable" | "unavailable" | "io_error" | "internal_error" | "database_error" => {
-                NexusError::PeerUnreachable(format!("{name}: {}", b.error.message))
+                NexusError::PeerUnreachable(with_id(b.error.message, b.error.id))
             }
-            _ => NexusError::InvalidInput(format!("{name}: {}", b.error.message)),
+            _ => NexusError::InvalidInput(with_id(b.error.message, b.error.id)),
         },
         Err(_) => NexusError::PeerUnreachable(format!("{name} answered with HTTP {status}")),
     }
@@ -373,7 +383,7 @@ async fn hello(state: &SharedState, device: &Device) -> Result<(i64, Option<Stri
         .await?;
     let elapsed = started.elapsed().as_millis() as i64;
     if reply.device_id != device.id || !verify_message(key, &hello_message(&nonce, &device.id), &reply.proof) {
-        return Err(NexusError::PeerUnreachable(format!("the reply did not come from {}", device.name)));
+        return Err(Code::DeviceImpostor.with(&[("device", &device.name)]));
     }
     let route = state.net.p2p.route(&target.key);
     let latency = route.as_ref().map(|r| r.rtt_ms as i64).filter(|ms| *ms > 0).unwrap_or(elapsed);
@@ -462,7 +472,7 @@ pub fn explain_unreachable(error: &str, here_online: bool) -> String {
     } else if e.contains("did not come from") {
         "Another device answered at its address. If it was reinstalled, remove it under Devices and pair it again.".into()
     } else if e.contains("refused") || e.contains("remote access is off") {
-        "The device turned the connection down: remote access is off on it. Turn it on under Settings, Network on that device.".into()
+        "The device turned the connection down: remote access is off on it. On that device, open Devices and turn on Allow access from my devices.".into()
     } else if e.contains("blocked") || e.contains("401") || e.contains("403") || e.contains("not paired") || e.contains("unknown device") {
         "The device no longer accepts this one. It may have removed or blocked this computer; pair again.".into()
     } else if e.contains("timed out") || e.contains("in time") || e.contains("timeout") {
@@ -553,7 +563,7 @@ pub async fn proxy(
         return Err(NexusError::PermissionDenied("Only an owner or administrator can run commands on other devices".into()).into());
     }
     if segments[0] == "terminal" && (caller.role != Role::Owner || caller.is_limited() || caller.via_token) {
-        return Err(NexusError::PermissionDenied("Only the owner can open a terminal on other devices".into()).into());
+        return Err(Code::TerminalOwnerOnly.error().into());
     }
 
     let device = s.db.get_device(&device_id).await?;
@@ -669,10 +679,7 @@ pub async fn send_pair_request(s: &SharedState, target: &Target, body: &PairRequ
         .await;
     match result {
         Ok((ack, _)) => Ok(ack),
-        Err(NexusError::PeerUnreachable(e)) => Err(NexusError::PeerUnreachable(format!(
-            "Could not reach {}. Make sure HearthDrive is running there and both computers are online. ({e})",
-            target.name
-        ))),
+        Err(NexusError::PeerUnreachable(e)) => Err(Code::PairingUnreachable.with(&[("device", &target.name), ("why", &without_code(&e))])),
         Err(e) => Err(e),
     }
 }
@@ -780,5 +787,21 @@ mod tests {
         let body = br#"{"error":{"code":"not_found","message":"Folder not found"}}"#;
         let e = peer_error("Laptop", axum::http::StatusCode::NOT_FOUND, body);
         assert_eq!(e.to_string(), "Laptop: Folder not found");
+    }
+
+    #[test]
+    fn a_peers_error_keeps_its_code() {
+        let from = |body: &str| peer_error("Laptop", axum::http::StatusCode::INTERNAL_SERVER_ERROR, body.as_bytes());
+        // In its text.
+        let e = from(r#"{"error":{"code":"unavailable","id":"HD-2001","message":"Main is offline (HD-2001)"}}"#);
+        assert_eq!(e.to_string(), "Laptop: Main is offline (HD-2001)");
+        // Or only beside it: here it would otherwise become "did not answer".
+        let e = from(r#"{"error":{"code":"io_error","id":"HD-9012","message":"The disk failed"}}"#);
+        assert_eq!((e.code(), e.id().as_str()), ("peer_unreachable", "HD-9012"));
+        // An older device sends none, and anything else is not a code.
+        for id in ["", r#""id":null,"#, r#""id":"<b>","#] {
+            let e = from(&format!(r#"{{"error":{{"code":"io_error",{id}"message":"The disk failed"}}}}"#));
+            assert_eq!((e.to_string().as_str(), e.id().as_str()), ("Laptop: The disk failed", "HD-9010"));
+        }
     }
 }

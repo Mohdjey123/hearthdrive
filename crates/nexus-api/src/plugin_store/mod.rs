@@ -25,7 +25,7 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use nexus_common::time::now_ms;
 use nexus_common::types::{FileEntry, Role};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -324,7 +324,7 @@ pub(crate) fn may_run(user: &AuthUser) -> Result<()> {
 pub(crate) fn may_manage(user: &AuthUser) -> Result<()> {
     may_run(user)?;
     if user.role != Role::Owner {
-        return Err(NexusError::PermissionDenied("Only the owner can install plugins or change them".into()));
+        return Err(Code::PluginOwnerOnly.error());
     }
     Ok(())
 }

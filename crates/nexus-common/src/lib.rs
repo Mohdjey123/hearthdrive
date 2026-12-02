@@ -1,5 +1,6 @@
 //! Shared types, errors and utilities used across the HearthDrive crates.
 
+pub mod catalog;
 pub mod error;
 pub mod events;
 pub mod kinds;
@@ -8,6 +9,7 @@ pub mod store_app;
 pub mod time;
 pub mod types;
 
+pub use catalog::{Code, without_code};
 pub use error::{NexusError, Result};
 
 /// Application version, shared by the service and the desktop shell.

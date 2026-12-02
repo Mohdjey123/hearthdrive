@@ -11,6 +11,7 @@ import { formatBytes, formatDuration } from '../lib/format'
 import { UpdateSettings } from '../components/Updates'
 import { PhoneStorageSettings } from '../components/PhoneStorage'
 import { notifyLevel, setNotifyLevel, type NotifyLevel } from '../services/notify'
+import { ErrorCodes } from '../components/ErrorText'
 import { Badge, Button, ErrorNote, Field, Input, Modal, PageHeader, Panel, Spinner, cx } from '../components/ui'
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -928,6 +929,7 @@ export function Settings() {
   const { phase, signOut } = useSession()
   const [theme, setTheme] = useTheme()
   const info = useResource(() => api.systemInfo(), [])
+  const [codesOpen, setCodesOpen] = useState(false)
   const me = phase.kind === 'ready' ? phase.me : null
 
   const themes: { value: ThemePref; label: string; icon: typeof Sun }[] = [
@@ -1026,8 +1028,12 @@ export function Settings() {
         <div className="divide-y divide-line">
           <Row label="Version">HearthDrive {info.data?.node.version ?? ''}</Row>
           <Row label="License">Apache 2.0 · free and open source, self-hosted, no subscription, no analytics</Row>
+          <Row label="Error codes"><Button size="sm" onClick={() => setCodesOpen(true)}>Look up a code</Button></Row>
         </div>
       </Panel>
+      <Modal title="Error codes" open={codesOpen} onClose={() => setCodesOpen(false)} wide>
+        <ErrorCodes />
+      </Modal>
     </div>
   )
 }

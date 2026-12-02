@@ -57,7 +57,14 @@ impl NexusError {
         }
     }
 
-    pub fn invalid(msg: impl Into<String>) -> Self {
+    /// The code people see and look up (`HD-2001`): the one in the text, or
+    /// the general one of this kind of error. See [`crate::catalog`].
+    pub fn id(&self) -> String {
+        let text = self.to_string();
+        crate::catalog::code_in(&text).unwrap_or_else(|| crate::catalog::general(self.code())).to_string()
+    }
+
+    pub fn invalid(msg:impl Into<String>) -> Self {
         Self::InvalidInput(msg.into())
     }
 

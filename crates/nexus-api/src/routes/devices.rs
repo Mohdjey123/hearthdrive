@@ -20,7 +20,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
 use nexus_common::types::{Device, PairingRequest, Role};
-use nexus_common::{NexusError, VERSION};
+use nexus_common::{Code, NexusError, VERSION};
 use nexus_database::{NewPairingRequest, NewPeer};
 use nexus_devices::invite::{ack_message, request_proof_message, status_message};
 use nexus_devices::signing::HDR_NONCE;
@@ -234,7 +234,7 @@ pub async fn create_invite(State(s): State<SharedState>, user: AuthUser) -> ApiR
     user.require_person()?;
     user.require(Action::ManageUsers)?;
     if !s.net.remote_enabled() {
-        return Err(NexusError::Conflict("Turn on remote access first, so the other device can connect to this computer.".into()).into());
+        return Err(Code::RemoteAccessOff.error().into());
     }
     let addresses = s.net.advertised();
     if addresses.is_empty() && !s.net.snapshot().status.address_lookup {
@@ -423,10 +423,10 @@ pub async fn incoming_request(
     s.throttle.check(peer.ip())?;
     let Some(session) = s.db.open_pairing_session(&hash_token(req.code.trim())).await? else {
         s.throttle.fail(peer.ip());
-        return Err(NexusError::PermissionDenied("This pairing code is invalid or has expired. Create a new one.".into()).into());
+        return Err(Code::PairingCodeBad.error().into());
     };
     if s.db.count_session_requests(&session.id).await? >= MAX_REQUESTS_PER_INVITE {
-        return Err(NexusError::Conflict("This invitation has been used too many times. Create a new one.".into()).into());
+        return Err(Code::PairingCodeSpent.error().into());
     }
 
     let name = req.name.trim();
@@ -448,12 +448,12 @@ pub async fn incoming_request(
     }
     if !same_key(&req.public_key, &via.0) {
         s.throttle.fail(peer.ip());
-        return Err(NexusError::PermissionDenied("The device's key does not match its connection".into()).into());
+        return Err(Code::PairingKeyMismatch.error().into());
     }
     let proof = request_proof_message(&s.node.device_id, req.code.trim(), &req.device_id, &req.public_key);
     if !verify_message(&req.public_key, &proof, &req.proof) {
         s.throttle.fail(peer.ip());
-        return Err(NexusError::PermissionDenied("The device could not prove it owns its key".into()).into());
+        return Err(Code::PairingNoProof.error().into());
     }
 
     let ip = nexus_network::key_short(&via.0);
@@ -523,7 +523,7 @@ pub async fn join(State(s): State<SharedState>, user: AuthUser, Json(body): Json
     user.require(Action::ManageUsers)?;
     let invite = PairingInvite::parse(&body.link)?;
     if invite.expires_at < now_ms() {
-        return Err(NexusError::invalid("This pairing link has expired. Create a new one on the other computer.").into());
+        return Err(Code::PairingLinkExpired.error().into());
     }
     if invite.device_id == s.node.device_id {
         return Err(NexusError::invalid("This link is for this computer. Open it on the device you want to add.").into());
@@ -532,7 +532,7 @@ pub async fn join(State(s): State<SharedState>, user: AuthUser, Json(body): Json
         && invite.device_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let name = invite.name.trim();
     if !id_ok || name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
-        return Err(NexusError::invalid("This pairing link is incomplete").into());
+        return Err(Code::PairingLinkBad.says("This pairing link is incomplete").into());
     }
     if let Ok(existing) = s.db.get_device(&invite.device_id).await
         && !existing.public_key.as_deref().is_some_and(|k| same_key(k, &invite.public_key))
@@ -554,16 +554,13 @@ pub async fn join(State(s): State<SharedState>, user: AuthUser, Json(body): Json
         version: VERSION.into(),
         proof: s.identity.sign(&request_proof_message(&invite.device_id, &invite.code, &me.id, s.identity.public_key())),
     };
-    let key = nexus_network::public_key(&invite.public_key).ok_or_else(|| NexusError::invalid("This pairing link is incomplete"))?;
+    let key = nexus_network::public_key(&invite.public_key).ok_or_else(|| Code::PairingLinkBad.says("This pairing link is incomplete"))?;
     let addresses: Vec<String> = invite.addrs.iter().filter(|a| nexus_network::valid_hint(a)).take(8).cloned().collect();
     let target = Target { device_id: invite.device_id.clone(), name: invite.name.clone(), key, hints: addresses.clone() };
     let ack = send_pair_request(&s, &target, &request).await?;
     let expected = ack_message(&ack.request_id, &me.id, s.identity.public_key(), &invite.code);
     if ack.host_device_id != invite.device_id || !verify_message(&invite.public_key, &expected, &ack.signature) {
-        return Err(NexusError::PermissionDenied(
-            "The computer that answered is not the one in the pairing link. Nothing was paired.".into(),
-        )
-        .into());
+        return Err(Code::PairingWrongComputer.error().into());
     }
     let join = JoinState {
         id: ack.request_id.clone(),

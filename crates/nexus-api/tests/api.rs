@@ -445,6 +445,25 @@ async fn unknown_api_addresses_answer_with_an_error_not_the_web_page() {
     let (s, v) = call(&h.app, Method::GET, "/api/v1/no-such-thing", Some(LOCAL_TOKEN), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(v["error"]["code"], "unknown_route");
+    assert_eq!(v["error"]["id"], "HD-9014");
+}
+
+#[tokio::test]
+async fn every_error_has_a_code_people_can_look_up() {
+    let h = harness([127, 0, 0, 1]).await;
+    // One of its own, also in the text.
+    let person = json!({"username": "sam", "password": "short", "role": "viewer"});
+    let (s, v) = call(&h.app, Method::POST, "/api/v1/users", Some(LOCAL_TOKEN), Some(person)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"]["code"], "invalid_input");
+    assert_eq!(v["error"]["id"], "HD-1009");
+    assert!(v["error"]["message"].as_str().unwrap().ends_with("(HD-1009)"), "{v}");
+    // The general one of its kind, only beside the text.
+    let (s, v) = call(&h.app, Method::GET, "/api/v1/files/nothing", Some(LOCAL_TOKEN), None).await;
+    assert_eq!((s, &v["error"]["id"]), (StatusCode::NOT_FOUND, &json!("HD-9001")));
+    assert!(v["error"]["message"].as_str().unwrap().ends_with("not found"), "{v}");
+    let (s, v) = call(&h.app, Method::GET, "/api/v1/files/nothing", None, None).await;
+    assert_eq!((s, &v["error"]["id"]), (StatusCode::UNAUTHORIZED, &json!("HD-9006")));
 }
 
 /// Signs someone in and returns their session token.

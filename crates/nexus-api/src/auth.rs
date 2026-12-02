@@ -5,7 +5,7 @@ use axum::extract::{FromRequestParts, OriginalUri};
 use axum::http::{HeaderMap, Method, header, request::Parts};
 use nexus_common::time::now_ms;
 use nexus_common::types::{Role, User};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_database::{FolderAccess, FolderGrant};
 use nexus_devices::SignedRequest;
 use nexus_devices::signing::{HDR_ACTING_ROLE, HDR_ACTING_ROOTS, HDR_ACTING_USER, HDR_DEVICE, HDR_NONCE, HDR_SIGNATURE, HDR_TIMESTAMP};
@@ -130,7 +130,7 @@ impl AuthUser {
         if role_allows(self.role, action) {
             Ok(())
         } else {
-            Err(NexusError::PermissionDenied("Your role does not allow this action".into()).into())
+            Err(Code::RoleTooLow.error().into())
         }
     }
 
@@ -140,7 +140,7 @@ impl AuthUser {
         if self.device_id.is_none() {
             Ok(())
         } else {
-            Err(NexusError::PermissionDenied("Paired devices cannot do this".into()).into())
+            Err(Code::NotForDevices.error().into())
         }
     }
 
@@ -289,7 +289,7 @@ pub async fn authenticate_device(state: &AppState, signed: &SignedHeaders, via: 
     let device = state.db.get_device(&signed.device_id).await.map_err(|_| NexusError::Unauthorized)?;
     let key = device.public_key.as_deref().filter(|_| !device.is_local).ok_or(NexusError::Unauthorized)?;
     if device.blocked_at.is_some() {
-        return Err(NexusError::PermissionDenied("This device is blocked".into()));
+        return Err(Code::BlockedHere.error());
     }
     if !same_key(key, &via.0) {
         tracing::warn!(device = %device.name, "rejected a peer request sent from another device's connection");

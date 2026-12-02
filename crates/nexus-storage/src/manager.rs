@@ -1,6 +1,6 @@
 use crate::{drives, paths};
 use nexus_common::types::{DeletedFile, FileEntry, RootType, StorageRoot};
-use nexus_common::{NexusError, Result, new_id, time::now_ms};
+use nexus_common::{Code, NexusError, Result, new_id, time::now_ms};
 use nexus_database::{Database, FileVersion};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -98,7 +98,7 @@ impl StorageManager {
         if Self::is_online(root) {
             Ok(())
         } else {
-            Err(NexusError::Unavailable(format!("{} is offline", root.name)))
+            Err(Code::StorageOffline.with(&[("storage", &root.name)]))
         }
     }
 
@@ -109,7 +109,7 @@ impl StorageManager {
     async fn writable_root(&self, id: &str) -> Result<StorageRoot> {
         let root = self.db.get_root(id).await?;
         if root.read_only {
-            return Err(NexusError::PermissionDenied(format!("{} is read-only", root.name)));
+            return Err(Code::StorageReadOnly.with(&[("storage", &root.name)]));
         }
         self.ensure_online(&root)?;
         Ok(root)
@@ -141,18 +141,12 @@ impl StorageManager {
 
         for protected in &self.system_paths {
             if canonical.starts_with(protected) || protected.starts_with(&canonical) {
-                return Err(NexusError::PermissionDenied(format!(
-                    "{} contains or is inside the system location {}. Choose a dedicated folder instead.",
-                    canonical.display(),
-                    protected.display()
-                )));
+                return Err(Code::SystemLocation.with(&[("path", &canonical.display()), ("system", &protected.display())]));
             }
         }
         for private in &self.private_paths {
             if canonical.starts_with(private) {
-                return Err(NexusError::PermissionDenied(
-                    "HearthDrive's own data folder cannot be a storage root".into(),
-                ));
+                return Err(Code::OwnDataFolder.error());
             }
         }
         for existing in self.db.list_roots().await? {
@@ -161,10 +155,7 @@ impl StorageManager {
             }
             let other = PathBuf::from(&existing.absolute_path);
             if canonical.starts_with(&other) || other.starts_with(&canonical) {
-                return Err(NexusError::Conflict(format!(
-                    "This location overlaps the storage root \"{}\"",
-                    existing.name
-                )));
+                return Err(Code::StorageOverlaps.with(&[("storage", &existing.name)]));
             }
         }
 
@@ -211,7 +202,7 @@ impl StorageManager {
         let rel = paths::join(&parent, name);
         let target = self.resolve(&root, &rel)?;
         if tokio::fs::symlink_metadata(&target).await.is_ok() {
-            return Err(NexusError::Conflict(format!("\"{name}\" already exists here")));
+            return Err(Code::AlreadyExists.with(&[("name", &name)]));
         }
         tokio::fs::create_dir(&target).await?;
         Ok((root, rel))
@@ -222,10 +213,7 @@ impl StorageManager {
     async fn still_at(&self, file: &FileEntry) -> Result<()> {
         let now = self.db.get_file(&file.id).await?;
         if now.root_id != file.root_id || now.relative_path != file.relative_path {
-            return Err(NexusError::Conflict(format!(
-                "\"{}\" was just moved or renamed. Refresh and try again.",
-                file.filename
-            )));
+            return Err(Code::MovedMeanwhile.with(&[("name", &file.filename)]));
         }
         Ok(())
     }
@@ -259,14 +247,14 @@ impl StorageManager {
         let old_lower = file.relative_path.to_lowercase();
         let parent_lower = parent.to_lowercase();
         if file.is_dir && (parent_lower == old_lower || parent_lower.starts_with(&format!("{old_lower}/"))) {
-            return Err(NexusError::invalid("A folder cannot be moved into itself"));
+            return Err(Code::FolderIntoItself.error());
         }
 
         let source = self.resolve(&root, &file.relative_path)?;
         let target = self.resolve(&root, &new_rel)?;
         let case_only = new_rel.to_lowercase() == old_lower;
         if !case_only && tokio::fs::symlink_metadata(&target).await.is_ok() {
-            return Err(NexusError::Conflict(format!("\"{name}\" already exists in the destination")));
+            return Err(Code::ExistsInDestination.with(&[("name", &name)]));
         }
         let destination_ok = match target.parent() {
             Some(p) => tokio::fs::metadata(p).await.map(|m| m.is_dir()).unwrap_or(false),
@@ -404,7 +392,7 @@ impl StorageManager {
         paths::validate_name(name)?;
         let parent = paths::normalize_relative(parent)?;
         if paths::is_hidden_internal(&parent) {
-            return Err(NexusError::PathRejected("That folder is reserved for HearthDrive".into()));
+            return Err(Code::ReservedFolder.error());
         }
         let parent_abs = self.resolve(&root, &parent)?;
         if make_parents && tokio::fs::symlink_metadata(&parent_abs).await.is_err() {
@@ -415,10 +403,7 @@ impl StorageManager {
         }
         if let (Some(size), Some(space)) = (size, drives::space_for(&parent_abs))
             && size.saturating_add(MIN_FREE_MARGIN) > space.available_bytes {
-                return Err(NexusError::InsufficientStorage(format!(
-                    "Not enough free space on {} ({} bytes needed, {} available)",
-                    root.name, size, space.available_bytes
-                )));
+                return Err(Code::NotEnoughSpace.with(&[("storage", &root.name), ("needed", &size), ("free", &space.available_bytes)]));
             }
         let staging_name = match staging_id {
             Some(id) if valid_id(id) => id.to_string(),
@@ -468,7 +453,7 @@ impl StorageManager {
                 Ok(()) => return Ok(rel),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if policy != ConflictPolicy::Rename {
-                        return Err(NexusError::Conflict(format!("\"{}\" already exists", target.name)));
+                        return Err(Code::AlreadyExists.with(&[("name", &target.name)]));
                     }
                 }
                 Err(e) => return Err(e.into()),

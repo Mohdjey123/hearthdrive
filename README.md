@@ -431,6 +431,7 @@ Following the product spec's phases. Each phase ships a working application.
 ## Documentation
 
 - [Architecture overview](docs/architecture/overview.md): processes, data model, indexing, path safety, networking, sync, access and the Android app.
+- [Error codes](docs/error-codes.md): what each code (`HD-2001`) means and what to do. They come from `crates/nexus-common/errors.json`, which the service and the app both use. To add one, put it there and in `catalog.rs`, then run `UPDATE_ERROR_DOCS=1 cargo test -p nexus-common`. Never change what a published code means.
 
 ## License
 

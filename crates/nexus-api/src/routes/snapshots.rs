@@ -43,7 +43,7 @@ use futures_util::StreamExt;
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
 use nexus_common::types::StorageRoot;
-use nexus_common::{NexusError, Result, new_id};
+use nexus_common::{Code, NexusError, Result, new_id};
 use nexus_database::{NewSnapshotSet, Schedule, Snapshot, SnapshotFile, SnapshotSet};
 use nexus_security::Action;
 use nexus_storage::paths;
@@ -173,7 +173,7 @@ async fn key_of(s: &AppState, set: &SnapshotSet) -> Result<Option<BackupKey>> {
     let raw = tokio::task::spawn_blocking(move || nexus_devices::dpapi::unprotect(&protected))
         .await
         .map_err(NexusError::internal)?
-        .map_err(|_| NexusError::Unavailable("This computer can no longer read the backup's key. Open the backup again with its recovery key".into()))?;
+        .map_err(|_| Code::BackupKeyGone.error())?;
     BackupKey::from_bytes(&raw).map(Some).ok_or_else(|| NexusError::internal("a backup key of the wrong length"))
 }
 
@@ -344,7 +344,7 @@ impl Store<'_> {
         let bytes = axum::body::to_bytes(body, MAX_MANIFEST).await.map_err(|e| NexusError::PeerUnreachable(e.to_string()))?;
         let plain = match &self.key {
             Some(k) => sealed::open_bytes(&k.snapshot_key(snapshot_id), &bytes)
-                .map_err(|_| NexusError::invalid("The recovery key does not open this backup"))?,
+                .map_err(|_| Code::RecoveryKeyWrong.error())?,
             None => bytes.to_vec(),
         };
         serde_json::from_slice(&plain).map_err(|e| NexusError::invalid(format!("A snapshot list in the backup could not be read: {e}")))
@@ -364,7 +364,7 @@ async fn acting_user(s: &AppState, set: &SnapshotSet) -> Result<AuthUser> {
         .db
         .find_credentials(&set.created_by)
         .await?
-        .ok_or_else(|| NexusError::PermissionDenied(format!("{} no longer has an account here", set.created_by)))?;
+        .ok_or_else(|| Code::AccountGone.with(&[("person", &set.created_by)]))?;
     Ok(AuthUser::person(user))
 }
 
@@ -410,7 +410,7 @@ async fn run_set(s: &SharedState, set: &SnapshotSet) -> Result<String> {
     let root = s.db.get_root(&set.local_root_id).await?;
     s.storage.ensure_online(&root)?;
     if s.indexer.is_scanning(&root.id) {
-        return Err(NexusError::Unavailable(format!("Waiting for {} to finish indexing", root.name)));
+        return Err(Code::WaitingForIndex.with(&[("storage", &root.name)]));
     }
     let store = store_of(s, &user, set, device.clone()).await?;
 
@@ -1114,11 +1114,11 @@ pub async fn open(State(s): State<SharedState>, user: AuthUser, Json(req): Json<
     let encrypted = lists.iter().any(|(_, _, e)| *e);
     if encrypted {
         if req.recovery_key.trim().is_empty() {
-            return Err(NexusError::invalid("This backup is encrypted. Enter its recovery key").into());
+            return Err(Code::RecoveryKeyNeeded.error().into());
         }
         store.key = Some(
             BackupKey::from_recovery_key(&req.recovery_key)
-                .ok_or_else(|| NexusError::invalid("That is not a valid recovery key. Check it for typing mistakes"))?,
+                .ok_or_else(|| Code::RecoveryKeyTypo.error())?,
         );
     }
 

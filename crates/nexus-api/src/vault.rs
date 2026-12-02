@@ -19,7 +19,7 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use base64::Engine;
 use futures_util::StreamExt;
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use nexus_security::Action;
 use nexus_storage::paths;
 use serde::{Deserialize, Serialize};
@@ -90,12 +90,12 @@ async fn folder_key(dir: &Path, password: &str, create: bool) -> Result<[u8; 32]
             let check = b64().decode(&m.check).map_err(|_| NexusError::internal("the folder's key file is damaged"))?;
             match sealed::open_bytes(&key, &check) {
                 Ok(text) if text == CHECK_TEXT => Ok(key),
-                _ => Err(NexusError::PermissionDenied("That is not this folder's password".into())),
+                _ => Err(Code::WrongFolderPassword.error()),
             }
         }
         None if create => {
             if password.chars().count() < 8 {
-                return Err(NexusError::invalid("Use a password of at least 8 characters"));
+                return Err(Code::PasswordTooShort.error());
             }
             let salt: [u8; 16] = random();
             let key = tokio::task::spawn_blocking({
@@ -208,7 +208,7 @@ async fn unlock_file(path: &Path, key: &[u8; 32]) -> Result<u64> {
         let mut out = tokio::fs::File::create(&part).await?;
         let mut opened = Box::pin(sealed::open_stream(Box::pin(body), file_key(key, &salt), plain, 0, 0));
         while let Some(chunk) = opened.next().await {
-            out.write_all(&chunk.map_err(|_| NexusError::invalid("the encrypted file was changed or damaged"))?).await?;
+            out.write_all(&chunk.map_err(|_| Code::EncryptedFileDamaged.error())?).await?;
         }
         out.sync_all().await?;
         Ok(())
@@ -287,7 +287,7 @@ async fn run(s: SharedState, user: AuthUser, id: String, password: String, locki
     user.require(Action::Write)?;
     let (root, entry, dir) = folder(&s, &user, &id, Need::Change).await?;
     if root.read_only {
-        return Err(NexusError::PermissionDenied("This storage is read-only".into()).into());
+        return Err(Code::StorageReadOnly.says("This storage is read-only").into());
     }
     let key = folder_key(&dir, &password, locking).await?;
     let verb = if locking { "Encrypt" } else { "Decrypt" };

@@ -11,6 +11,7 @@ import { formatBytes, formatRelative } from '../lib/format'
 import { copyText } from '../components/Pairing'
 import { hostOf, neverExpires, passOn } from '../components/ShareDialog'
 import { toast, toastError } from '../components/Toasts'
+import { ErrorText } from '../components/ErrorText'
 import { Badge, Button, EmptyState, ErrorNote, Field, IconButton, Input, Modal, PageHeader, ProgressBar, Spinner } from '../components/ui'
 
 /** A device whose links are listed: this one (`''`) or a paired computer. */
@@ -60,7 +61,7 @@ function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) 
           </div>
           <div className="mt-0.5 text-[12px] text-subtle">{describe(link)}</div>
           {link.status === 'uploading' && <ProgressBar className="mt-2" value={pct} />}
-          {link.status === 'failed' && link.error && <div className="mt-1 text-[12px] text-danger">{link.error}</div>}
+          {link.status === 'failed' && link.error && <div className="mt-1 text-[12px] text-danger"><ErrorText text={link.error} /></div>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {link.status === 'active' && link.url && (

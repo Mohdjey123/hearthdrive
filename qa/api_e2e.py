@@ -15,6 +15,7 @@ import hmac
 import io
 import json
 import os
+import re
 import shutil
 import statistics
 import sys
@@ -104,6 +105,7 @@ def expect_error_json(got, allowed):
     status, body = got
     expect_status(got, allowed)
     assert isinstance(body, dict) and 'error' in body and body['error'].get('message'), f'error without a message: {got}'
+    assert re.fullmatch(r'HD-\d{4}', body['error'].get('id', '')), f'error without a code to look up: {got}'
 
 
 # -- S3 signing (AWS Signature Version 4) -------------------------------------

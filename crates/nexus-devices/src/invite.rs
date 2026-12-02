@@ -6,7 +6,7 @@
 //! and the host still has to approve the request.
 
 use crate::{b64_decode, b64_encode};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, Result};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEME: &str = "nexus-pair:";
@@ -33,14 +33,14 @@ impl PairingInvite {
     pub fn parse(link: &str) -> Result<Self> {
         let body = link.trim();
         let body = body.strip_prefix(SCHEME).unwrap_or(body);
-        let bytes = b64_decode(body).ok_or_else(|| NexusError::invalid("This is not a HearthDrive pairing link"))?;
+        let bytes = b64_decode(body).ok_or_else(|| Code::PairingLinkBad.error())?;
         let invite: Self =
-            serde_json::from_slice(&bytes).map_err(|_| NexusError::invalid("This is not a HearthDrive pairing link"))?;
+            serde_json::from_slice(&bytes).map_err(|_| Code::PairingLinkBad.error())?;
         if invite.v != 1 {
-            return Err(NexusError::invalid("This pairing link needs a newer version of HearthDrive"));
+            return Err(Code::PairingLinkNewer.error());
         }
         if crate::identity::parse_public_key(&invite.public_key).is_none() {
-            return Err(NexusError::invalid("This pairing link is incomplete"));
+            return Err(Code::PairingLinkBad.says("This pairing link is incomplete"));
         }
         Ok(invite)
     }

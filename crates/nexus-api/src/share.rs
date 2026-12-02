@@ -12,7 +12,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt, StreamExt};
-use nexus_common::{NexusError, Result};
+use nexus_common::{Code, NexusError, Result};
 use ring::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::{hkdf, pbkdf2};
@@ -373,10 +373,10 @@ struct WsReply {
 
 fn send_error(code: &serde_json::Value) -> NexusError {
     match code.as_u64() {
-        Some(413) => NexusError::invalid("This file is larger than the Send service accepts"),
+        Some(413) => Code::SendTooLarge.error(),
         Some(400) => NexusError::invalid("The Send service refused these link settings"),
-        Some(401) => NexusError::Unavailable("This Send service needs an account; choose another in Settings".into()),
-        _ => NexusError::Unavailable(format!("The Send service could not store the file ({code})")),
+        Some(401) => Code::SendNeedsAccount.error(),
+        _ => Code::SendFailed.with(&[("status", &code)]),
     }
 }
 

@@ -17,7 +17,7 @@ use crate::state::SharedState;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_common::types::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -429,9 +429,9 @@ async fn start_process(s: &crate::state::AppState, owner: String, asked_dir: Opt
 
 async fn write_lines(session: &Session, text: &str) -> Result<(), NexusError> {
     let mut stdin = session.stdin.lock().await;
-    let pipe = stdin.as_mut().ok_or_else(|| NexusError::Conflict("This terminal has ended".into()))?;
-    pipe.write_all(text.as_bytes()).await.map_err(|_| NexusError::Conflict("This terminal has ended".into()))?;
-    pipe.flush().await.map_err(|_| NexusError::Conflict("This terminal has ended".into()))?;
+    let pipe = stdin.as_mut().ok_or_else(|| Code::TerminalEnded.error())?;
+    pipe.write_all(text.as_bytes()).await.map_err(|_| Code::TerminalEnded.error())?;
+    pipe.flush().await.map_err(|_| Code::TerminalEnded.error())?;
     Ok(())
 }
 
@@ -471,11 +471,11 @@ fn may_use(user: &AuthUser) -> Result<(), NexusError> {
         user.role == Role::Owner
     };
     if !ok {
-        return Err(NexusError::PermissionDenied(if user.device_id.is_some() {
-            "This device's role here does not allow a terminal. On the other device, open Devices and give this one the Editor role or higher".into()
+        return Err(if user.device_id.is_some() {
+            Code::RoleTooLow.says("This device's role here does not allow a terminal. On the other device, open Devices and give this one the Editor role or higher")
         } else {
-            "Only the owner can open a terminal".into()
-        }));
+            Code::TerminalOwnerOnly.error()
+        });
     }
     Ok(())
 }
@@ -483,9 +483,7 @@ fn may_use(user: &AuthUser) -> Result<(), NexusError> {
 async fn allowed(s: &crate::state::AppState, user: &AuthUser) -> Result<(), NexusError> {
     may_use(user)?;
     if user.device_id.is_some() && !enabled(s).await {
-        return Err(NexusError::PermissionDenied(
-            "The terminal is turned off on this device. Turn it on there in Settings › Terminal".into(),
-        ));
+        return Err(Code::TerminalOff.error());
     }
     Ok(())
 }
@@ -566,7 +564,7 @@ pub async fn open(State(s): State<SharedState>, user: AuthUser, body: Option<Jso
             .max_by_key(|x| x.idle_for())
             .cloned();
         let Some(old) = unwatched else {
-            return Err(NexusError::Conflict(format!("{open_now} terminals are already open on this device. Close one first")).into());
+            return Err(Code::TooManyTerminals.with(&[("count", &open_now)]).into());
         };
         old.stop().await;
         old.close("Closed to make room for a new terminal: nobody was watching this one.");
@@ -624,7 +622,7 @@ pub async fn input(State(s): State<SharedState>, user: AuthUser, Path(id): Path<
     let (cwd, was_busy) = {
         let mut screen = sess.screen.lock().unwrap();
         if screen.closed.is_some() {
-            return Err(NexusError::Conflict("This terminal has ended".into()).into());
+            return Err(Code::TerminalEnded.error().into());
         }
         screen.pending += 1;
         (screen.cwd.clone(), screen.pending > 1)
@@ -829,14 +827,12 @@ mod ssh {
         let handler = HostCheck { expected: cfg.host_key.clone(), seen: seen.clone(), changed: changed.clone() };
         let config = Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(30)), ..Default::default() });
         let unreachable = |cfg: &SshSettings| {
-            NexusError::Conflict(format!("Could not reach {} on port {}. Open Termux and run sshd, then try again", cfg.label(), cfg.port))
+            Code::TermuxUnreachable.with(&[("server", &cfg.label()), ("port", &cfg.port)])
         };
         let mut handle = match tokio::time::timeout(CONNECT_TIMEOUT, client::connect(config, ("127.0.0.1", cfg.port), handler)).await {
             Ok(Ok(h)) => h,
             _ if changed.load(Ordering::SeqCst) => {
-                return Err(NexusError::Conflict(
-                    "The SSH server's key has changed since HearthDrive last connected. If you reinstalled Termux, choose Forget the server in Settings › Terminal".into(),
-                ));
+                return Err(Code::TermuxKeyChanged.error());
             }
             _ => return Err(unreachable(&cfg)),
         };
@@ -845,9 +841,7 @@ mod ssh {
             .await
             .map_err(|_| unreachable(&cfg))?;
         if !auth.success() {
-            return Err(NexusError::Conflict(
-                "Termux did not accept HearthDrive's key. Run the setup command from Settings › Terminal in Termux, then try again".into(),
-            ));
+            return Err(Code::TermuxRefused.error());
         }
         if cfg.host_key.is_none() {
             let seen = seen.lock().unwrap().clone();

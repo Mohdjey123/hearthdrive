@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
 use nexus_common::types::{Availability, DeletedFile, FileEntry, StorageRoot};
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_database::SortField;
 use nexus_security::Action;
 use nexus_storage::{ConflictPolicy, StorageManager, paths};
@@ -257,7 +257,7 @@ async fn write_body(path: &std::path::Path, body: Body, declared: Option<u64>) -
         let chunk = chunk.map_err(|e| NexusError::invalid(format!("Upload interrupted: {e}")))?;
         written += chunk.len() as u64;
         if declared.is_some_and(|d| written > d) {
-            return Err(NexusError::invalid("Upload is larger than declared"));
+            return Err(Code::UploadTooLarge.error());
         }
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
@@ -404,7 +404,7 @@ pub async fn tree(State(s): State<SharedState>, user: AuthUser, Query(q): Query<
     // An incomplete listing would look like deleted files to a sync.
     s.storage.ensure_online(&root)?;
     if s.indexer.is_scanning(&root.id) {
-        return Err(NexusError::Unavailable(format!("{} is still being indexed; try again shortly", root.name)).into());
+        return Err(Code::StillIndexing.with(&[("storage", &root.name)]).into());
     }
     Ok(Json(TreeResponse { items: tree_of(&s, &q.root_id, &q.path).await? }))
 }

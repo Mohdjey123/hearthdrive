@@ -30,7 +30,7 @@ use http_body_util::{BodyExt, Limited};
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
 use nexus_common::types::FileEntry;
-use nexus_common::{NexusError, Result, new_id};
+use nexus_common::{Code, NexusError, Result, new_id};
 use nexus_security::Action;
 use nexus_storage::paths;
 use serde::de::DeserializeOwned;
@@ -1042,9 +1042,7 @@ impl Mover<'_> {
             job.update(|i| i.verified += 1);
             Ok(placed)
         } else {
-            Err(NexusError::Conflict(
-                "The copy differs from the original (BLAKE3). The original may have changed while it was copied".into(),
-            ))
+            Err(Code::CopyDiffers.error())
         }
     }
 

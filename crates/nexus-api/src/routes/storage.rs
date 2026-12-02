@@ -5,7 +5,7 @@ use crate::state::{AppState, SharedState};
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
-use nexus_common::NexusError;
+use nexus_common::{Code, NexusError};
 use nexus_common::types::{ScanState, StorageRoot};
 use nexus_database::RootStats;
 use nexus_security::Action;
@@ -175,7 +175,7 @@ pub async fn set_phone_storage(
     user.require(Action::ManageStorage)?;
     user.require_person()?;
     if !peer.ip().is_loopback() {
-        return Err(NexusError::PermissionDenied("This can only be changed on the phone itself".into()).into());
+        return Err(Code::OnlyOnDevice.says("This can only be changed on the phone itself").into());
     }
     let media = s.media_dir.clone().ok_or_else(|| NexusError::Unavailable("Only phones have phone storage".into()))?;
     if let Some(private) = body.private {
@@ -230,7 +230,7 @@ pub async fn rescan_root(
     let root = s.db.get_root(&id).await?;
     s.storage.ensure_online(&root)?;
     if s.indexer.is_scanning(&id) {
-        return Err(NexusError::Conflict("A scan is already running".into()).into());
+        return Err(Code::ScanRunning.error().into());
     }
     s.indexer.spawn_scan(root);
     Ok(StatusCode::ACCEPTED)
