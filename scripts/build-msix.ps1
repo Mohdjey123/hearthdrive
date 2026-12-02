@@ -43,6 +43,9 @@ $makeappx = "$($sdk.FullName)\x64\makeappx.exe"
 $makepri = "$($sdk.FullName)\x64\makepri.exe"
 
 if (-not $SkipBuild) {
+    # Keeps this computer's user name, which is in the paths of the compiled
+    # sources, out of the programs. (Encoded, so that paths may have spaces.)
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=home"
     cargo build -p nexus-core --release
     npm run tauri -w '@nexus/desktop' -- build --no-bundle
 }
