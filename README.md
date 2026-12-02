@@ -4,7 +4,8 @@
 
 **Your devices. Your storage. One cloud.**
 
-A private, self-hosted personal cloud made of your own Windows computers and Android phones.<br>
+Storage scattered across several computers? HearthDrive connects them, and your Android phone, into one private cloud<br>
+and puts their unused gigabytes and terabytes to work.<br>
 Free and open source. No subscription, no third-party storage, nothing exposed to the public internet.
 
 ![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)
@@ -77,6 +78,7 @@ The screenshots show two demo computers with sample files.
 
 ## Features
 
+- **Put free space to work.** See the room left on each computer and on all of them together. Back up one computer to another, keep extra copies, or move files off a drive that is nearly full; HearthDrive suggests where there is room. The drives are not merged into one: you choose where each file or copy goes.
 - **Your files stay where they are.** Add existing folders or whole drives; HearthDrive indexes them in place and never moves or copies them on its own.
 - **One view of everything.** Browse, search, preview, stream, download and upload files on any of your devices from any other.
 - **Built-in, encrypted networking.** Devices connect directly whenever possible and through an encrypted relay otherwise. No VPN, port forwarding or account with anyone.

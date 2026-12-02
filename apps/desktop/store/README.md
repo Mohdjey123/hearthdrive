@@ -57,16 +57,21 @@ Remove it again with `Get-AppxPackage HearthDrive.Test | Remove-AppxPackage`.
 
 **Short description**
 
-Your own computers and phone as one private cloud. Browse, search, sync and
-share the files on all of them, from anywhere, with no account and no
-subscription.
+Storage scattered across several devices? Connect your computers and phone
+into one private cloud, reach every file, and put unused gigabytes and
+terabytes to work. No account, no subscription.
 
 **Description**
 
-HearthDrive turns the computers you already own into one private cloud. From
-your phone or any of your other computers you can open, search and copy the
-files on all of them, at home or away. The files stay on your own drives.
+You have several devices, with files and free space scattered across all of
+them. HearthDrive connects them into one private cloud, so you can reach every
+file and put those unused gigabytes and terabytes to work. From your phone or
+any of your computers you can open, search and copy the files on all of them,
+at home or away. Everything stays on your own drives.
 
+- Put free space to work. See the room left on each computer and on all of
+  them together. Back up one computer to another, keep extra copies, or move
+  files off a drive that is nearly full.
 - Files stay where they are. Add a folder or a whole drive; nothing is moved
   or uploaded.
 - Every device in one place. Browse and search all your computers, view
@@ -80,8 +85,10 @@ files on all of them, at home or away. The files stay on your own drives.
 - Your other devices in File Explorer.
 - Share links that come straight from your computer.
 
-A computer has to be on for its files to be reachable. HearthDrive is at
-version 0.1: keep a separate backup of anything you could not bear to lose.
+Your drives are not merged into one: you choose which computer each file or
+copy goes to. A computer has to be on for its files to be reachable.
+HearthDrive is at version 0.1: keep a separate backup of anything you could not
+bear to lose.
 Playing some video formats needs ffmpeg, which is not included.
 
 HearthDrive is free and open source (Apache License 2.0).
