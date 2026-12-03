@@ -275,7 +275,9 @@ function Details({ file, rootName, fapi, writable, onChanged, onClose }: {
   )
 }
 
-function TrashView({ fapi, onBack }: { fapi: FileApi; onBack: () => void }) {
+/** `canPurge`: whether "Delete forever" is offered. Only owners and
+ *  administrators may, and the service refuses everyone else. */
+function TrashView({ fapi, onBack, canPurge }: { fapi: FileApi; onBack: () => void; canPurge: boolean }) {
   const trash = useResource(() => fapi.trash(), [fapi])
   const [confirm, setConfirm] = useState<TrashItem | null>(null)
   const restore = async (t: TrashItem) => {
@@ -303,7 +305,7 @@ function TrashView({ fapi, onBack }: { fapi: FileApi; onBack: () => void }) {
       <div className="flex items-center gap-3 pb-4">
         <Button variant="ghost" size="sm" onClick={onBack}>← Files</Button>
         <h1 className="text-[18px] font-semibold">Trash</h1>
-        <span className="hidden text-muted md:inline">Deleted items stay on their drive until you delete them permanently.</span>
+        <span className="hidden text-muted md:inline">Deleted items stay on their drive until {canPurge ? 'you delete' : 'an administrator deletes'} them permanently.</span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-panel">
         {trash.loading && !trash.data ? (
@@ -329,13 +331,18 @@ function TrashView({ fapi, onBack }: { fapi: FileApi; onBack: () => void }) {
                       <FileIcon entry={{ is_dir: t.is_dir, mime_type: null, extension: t.filename.split('.').pop() ?? null }} />
                       {t.filename}
                     </span>
+                    {/* Without its own column on a phone: two items of the same
+                        name, from different folders, must still look different. */}
+                    <span className="mt-0.5 block break-all text-[12px] text-muted md:hidden">{t.root_name} / {t.original_path}</span>
                   </td>
                   <td className="hidden px-2 py-2 text-muted md:table-cell">{t.root_name} / {t.original_path}</td>
                   <td className="hidden px-2 py-2 text-muted tabular md:table-cell">{formatBytes(t.size)}</td>
                   <td className="px-2 py-2 text-muted">{formatRelative(t.deleted_at)}</td>
                   <td className="px-4 py-2 text-right whitespace-nowrap">
-                    <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={() => void restore(t)}>Restore</Button>
-                    <Button size="sm" variant="ghost" className="hover:text-danger" onClick={() => setConfirm(t)}>Delete forever</Button>
+                    <span className="flex flex-col items-end md:flex-row md:justify-end">
+                      <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={() => void restore(t)}>Restore</Button>
+                      {canPurge && <Button size="sm" variant="ghost" className="hover:text-danger" onClick={() => setConfirm(t)}>Delete forever</Button>}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -354,7 +361,10 @@ function TrashView({ fapi, onBack }: { fapi: FileApi; onBack: () => void }) {
           </>
         }
       >
-        <p><span className="font-medium">{confirm?.filename}</span> will be removed from its drive. This cannot be undone.</p>
+        <p>
+          <span className="font-medium">{confirm?.filename}</span> will be removed from its drive. This cannot be undone.
+        </p>
+        <p className="mt-2 break-all text-[12.5px] text-muted">From {confirm?.root_name} / {confirm?.original_path}</p>
       </Modal>
     </div>
   )
@@ -660,7 +670,8 @@ export function Files({ route }: { route: Route }) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (showTrash) return <TrashView fapi={fapi} onBack={() => go({ path })} />
+  // A paired device decides for itself who may delete for good there.
+  if (showTrash) return <TrashView fapi={fapi} onBack={() => go({ path })} canPurge={manager || !!prefix} />
 
   const deviceSwitcher = (peers.length > 0 || isMobile()) && (
     <label className="flex items-center gap-1.5 border-r border-line pr-3">
