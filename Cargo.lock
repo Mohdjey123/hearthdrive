@@ -4152,7 +4152,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-api"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4202,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-common"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "serde",
  "serde_json",
@@ -4215,7 +4215,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-core"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anyhow",
  "axum",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-database"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "nexus-common",
  "serde",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "futures-util",
  "jni 0.21.1",
@@ -4278,7 +4278,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-devices"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-indexer"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "blake3",
  "nexus-common",
@@ -4309,7 +4309,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-network"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "base64 0.22.1",
  "iroh",
@@ -4321,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-security"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-storage"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "dunce",
  "mime_guess",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-vdrive"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "axum",
  "futures-util",
