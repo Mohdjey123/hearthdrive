@@ -1,9 +1,11 @@
 use crate::Indexer;
+use crate::scan::Depth;
 use nexus_common::events::Event;
 use nexus_common::types::ScanState;
 use nexus_common::{NexusError, Result, time::now_ms};
 use nexus_common::types::StorageRoot;
 use nexus_storage::{StorageManager, paths};
+use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind};
 use notify::{RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,8 +19,22 @@ const MAX_PATHS_PER_WINDOW: usize = 2000;
 const AVAILABILITY_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(crate) enum WatchMsg {
-    Path(String, PathBuf),
+    Path(String, PathBuf, Depth),
     Rescan(String),
+}
+
+/// How much to look at after an event, `None` for nothing. A folder is also
+/// "modified" whenever something directly in it changes, and that says
+/// nothing about what is deeper: looking through all of it each time would
+/// keep a computer with many files busy for good.
+fn depth_for(kind: &EventKind) -> Option<Depth> {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => Some(Depth::Direct),
+        EventKind::Access(_) => None,
+        EventKind::Modify(ModifyKind::Name(_)) => Some(Depth::All),
+        EventKind::Modify(_) => Some(Depth::Direct),
+        _ => Some(Depth::All),
+    }
 }
 
 impl Indexer {
@@ -30,8 +46,9 @@ impl Indexer {
                 if event.need_rescan() {
                     let _ = tx.send(WatchMsg::Rescan(root_id.clone()));
                 }
+                let Some(depth) = depth_for(&event.kind) else { return };
                 for path in event.paths {
-                    let _ = tx.send(WatchMsg::Path(root_id.clone(), path));
+                    let _ = tx.send(WatchMsg::Path(root_id.clone(), path, depth));
                 }
             }
             Err(e) => {
@@ -53,11 +70,14 @@ impl Indexer {
 
     pub(crate) async fn run_watch_loop(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<WatchMsg>) {
         while let Some(first) = rx.recv().await {
-            let mut pending: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+            let mut pending: HashMap<String, HashMap<PathBuf, Depth>> = HashMap::new();
             let mut rescans: HashSet<String> = HashSet::new();
             let mut add = |msg: WatchMsg| match msg {
-                WatchMsg::Path(root, path) => {
-                    pending.entry(root).or_default().insert(path);
+                WatchMsg::Path(root, path, depth) => {
+                    let known = pending.entry(root).or_default().entry(path).or_insert(depth);
+                    if depth == Depth::All {
+                        *known = depth;
+                    }
                 }
                 WatchMsg::Rescan(root) => {
                     rescans.insert(root);
@@ -88,13 +108,13 @@ impl Indexer {
                 let rels = collapse(
                     changed
                         .iter()
-                        .filter(|p| !self.is_ignored(p))
-                        .filter_map(|p| paths::relative_of(&base, p))
-                        .filter(|r| !r.is_empty() && !paths::is_hidden_internal(r))
+                        .filter(|(p, _)| !self.is_ignored(p))
+                        .filter_map(|(p, depth)| Some((paths::relative_of(&base, p)?, *depth)))
+                        .filter(|(r, _)| !r.is_empty() && !paths::is_hidden_internal(r))
                         .collect(),
                 );
-                for rel in rels {
-                    if let Err(e) = self.reindex_path(&root, &rel).await {
+                for (rel, depth) in rels {
+                    if let Err(e) = self.reindex(&root, &rel, depth).await {
                         tracing::debug!(path = %rel, error = %e, "reindex failed");
                     }
                 }
@@ -144,28 +164,22 @@ impl Indexer {
     }
 }
 
-/// Drops paths whose ancestor is also in the set (the ancestor's subtree
-/// reindex covers them).
-fn collapse(mut rels: Vec<String>) -> Vec<String> {
-    rels.sort_by_key(|r| r.len());
-    rels.dedup();
-    let mut kept: Vec<String> = Vec::new();
-    for rel in rels {
-        let covered = kept.iter().any(|k| {
-            rel.len() > k.len()
-                && rel.as_bytes()[k.len()] == b'/'
-                && rel.get(..k.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(k))
-        });
-        if !covered {
-            kept.push(rel);
-        }
-    }
-    kept
+/// Drops paths with an ancestor in the set whose whole subtree is looked
+/// through anyway. Shorter paths, so folders, come first.
+fn collapse(mut rels: Vec<(String, Depth)>) -> Vec<(String, Depth)> {
+    rels.sort_by_key(|(r, _)| r.len());
+    let deep: HashSet<String> = rels.iter().filter(|(_, d)| *d == Depth::All).map(|(r, _)| r.to_ascii_lowercase()).collect();
+    rels.retain(|(rel, _)| {
+        let rel = rel.to_ascii_lowercase();
+        !rel.match_indices('/').any(|(end, _)| deep.contains(&rel[..end]))
+    });
+    rels
 }
 
 #[cfg(test)]
 mod tests {
-    use super::collapse;
+    use super::{Depth, collapse, depth_for};
+    use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, ModifyKind, RenameMode};
 
     #[test]
     fn within_ignores_case_on_windows_and_needs_a_whole_folder_name() {
@@ -183,7 +197,22 @@ mod tests {
 
     #[test]
     fn collapse_keeps_only_top_most_paths() {
-        let out = collapse(vec!["a/b/c".into(), "a".into(), "ab".into(), "x/y".into(), "A/z".into()]);
-        assert_eq!(out, vec!["a".to_string(), "ab".to_string(), "x/y".to_string()]);
+        let all = |paths: &[&str]| paths.iter().map(|p| (p.to_string(), Depth::All)).collect::<Vec<_>>();
+        assert_eq!(collapse(all(&["a/b/c", "a", "ab", "x/y", "A/z"])), all(&["a", "ab", "x/y"]));
+    }
+
+    #[test]
+    fn a_changed_folder_does_not_stand_for_what_is_deeper() {
+        let list = vec![("a".to_string(), Depth::Direct), ("a/b/c".to_string(), Depth::Direct), ("a/n".to_string(), Depth::All), ("a/n/x".to_string(), Depth::Direct)];
+        assert_eq!(collapse(list.clone()), list[..1].iter().chain(&list[2..3]).chain(&list[1..2]).cloned().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_new_and_renamed_paths_are_looked_through_entirely() {
+        assert_eq!(depth_for(&EventKind::Create(CreateKind::Any)), Some(Depth::All));
+        assert_eq!(depth_for(&EventKind::Modify(ModifyKind::Name(RenameMode::To))), Some(Depth::All));
+        assert_eq!(depth_for(&EventKind::Modify(ModifyKind::Any)), Some(Depth::Direct));
+        assert_eq!(depth_for(&EventKind::Access(AccessKind::Open(AccessMode::Any))), None);
+        assert_eq!(depth_for(&EventKind::Access(AccessKind::Close(AccessMode::Write))), Some(Depth::Direct));
     }
 }

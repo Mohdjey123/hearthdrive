@@ -57,7 +57,7 @@ impl Database {
             .bind(name)
             .bind(created_by)
             .bind(now_ms())
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         self.get_group(&id).await
     }
@@ -66,14 +66,14 @@ impl Database {
         if self.group_name_taken(name, Some(id)).await? {
             return Err(NexusError::Conflict(format!("There already is a group called {name}")));
         }
-        sqlx::query("UPDATE people_groups SET name = ? WHERE id = ?").bind(name).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE people_groups SET name = ? WHERE id = ?").bind(name).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     /// Replaces who is in a group. People who stay keep the date they were
     /// added.
     pub async fn set_group_members(&self, id: &str, users: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let current: Vec<String> = sqlx::query_scalar("SELECT user_id FROM group_members WHERE group_id = ?")
             .bind(id)
             .fetch_all(&mut *tx)
@@ -99,7 +99,7 @@ impl Database {
     }
 
     pub async fn delete_group(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM people_groups WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM people_groups WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 

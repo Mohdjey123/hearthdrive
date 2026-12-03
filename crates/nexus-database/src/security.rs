@@ -78,7 +78,7 @@ impl Database {
         sqlx::query("UPDATE users SET totp_secret = ?, totp_enabled_at = NULL, totp_last_step = NULL WHERE id = ? AND totp_enabled_at IS NULL")
             .bind(secret)
             .bind(user_id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -86,7 +86,7 @@ impl Database {
     /// Turns two-step sign-in on with the code just accepted and a fresh set
     /// of recovery codes (stored hashed).
     pub async fn enable_totp(&self, user_id: &str, step: i64, code_hashes: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE users SET totp_enabled_at = ?, totp_last_step = ? WHERE id = ?")
             .bind(now_ms())
             .bind(step)
@@ -103,7 +103,7 @@ impl Database {
 
     /// Turns two-step sign-in off and forgets the secret and recovery codes.
     pub async fn disable_totp(&self, user_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE id = ?")
             .bind(user_id)
             .execute(&mut *tx)
@@ -120,13 +120,13 @@ impl Database {
             .bind(step)
             .bind(user_id)
             .bind(step)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected() == 1)
     }
 
     pub async fn replace_recovery_codes(&self, user_id: &str, code_hashes: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM recovery_codes WHERE user_id = ?").bind(user_id).execute(&mut *tx).await?;
         for hash in code_hashes {
             sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)").bind(user_id).bind(hash).execute(&mut *tx).await?;
@@ -142,7 +142,7 @@ impl Database {
             .bind(now_ms())
             .bind(user_id)
             .bind(code_hash)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected() == 1)
     }
@@ -169,7 +169,7 @@ impl Database {
         .bind(i64::from(sign_count))
         .bind(name)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         if result.rows_affected() == 0 {
             return Err(NexusError::Conflict("This passkey was already added".into()));
@@ -210,7 +210,7 @@ impl Database {
             .bind(now_ms())
             .bind(id)
             .bind(old_count)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected() == 1)
     }
@@ -238,7 +238,7 @@ impl Database {
 
     /// Ends one of a person's sessions; `false` if they have no such one.
     pub async fn end_session(&self, user_id: &str, id: &str) -> Result<bool> {
-        let r = sqlx::query("DELETE FROM sessions WHERE id = ? AND user_id = ?").bind(id).bind(user_id).execute(&self.pool).await?;
+        let r = sqlx::query("DELETE FROM sessions WHERE id = ? AND user_id = ?").bind(id).bind(user_id).execute(&self.writer).await?;
         Ok(r.rows_affected() == 1)
     }
 
@@ -247,14 +247,14 @@ impl Database {
         let r = sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?")
             .bind(user_id)
             .bind(keep)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected())
     }
 
     /// Locks an account (ending its sessions) or unlocks it.
     pub async fn set_user_locked(&self, id: &str, locked: bool) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE users SET locked_at = ? WHERE id = ?").bind(locked.then(now_ms)).bind(id).execute(&mut *tx).await?;
         if locked {
             sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(id).execute(&mut *tx).await?;

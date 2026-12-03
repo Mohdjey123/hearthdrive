@@ -164,6 +164,16 @@ impl AuthUser {
         self.sees_root(root_id) || self.shared.iter().any(|g| g.root_id == root_id)
     }
 
+    /// What to look for in the index for this caller, `None` for everything.
+    /// Slightly more than they may see when a folder that only takes new
+    /// files is inside one they may read: check each with [`may`](Self::may).
+    pub fn visible(&self) -> Option<nexus_database::Visible> {
+        let roots = self.allowed_roots.clone()?;
+        let readable = |g: &&FolderGrant| matches!(g.access, FolderAccess::View | FolderAccess::Edit);
+        let folders = self.shared.iter().filter(readable).map(|g| (g.root_id.clone(), g.path.clone())).collect();
+        Some(nexus_database::Visible { roots, folders })
+    }
+
     /// The innermost shared folder holding `path`.
     pub fn grant_at(&self, root_id: &str, path: &str) -> Option<&FolderGrant> {
         self.shared

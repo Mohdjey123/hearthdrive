@@ -100,7 +100,7 @@ impl Database {
         .bind(n.remote_label)
         .bind(n.created_by)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.get_snapshot_set(&id).await
     }
@@ -121,7 +121,7 @@ impl Database {
 
     pub async fn update_snapshot_set(&self, id: &str, enabled: Option<bool>, schedule: Option<Schedule>) -> Result<SnapshotSet> {
         if let Some(on) = enabled {
-            sqlx::query("UPDATE snapshot_sets SET enabled = ? WHERE id = ?").bind(on).bind(id).execute(&self.pool).await?;
+            sqlx::query("UPDATE snapshot_sets SET enabled = ? WHERE id = ?").bind(on).bind(id).execute(&self.writer).await?;
         }
         if let Some(k) = schedule {
             sqlx::query(
@@ -133,7 +133,7 @@ impl Database {
             .bind(k.keep_weekly)
             .bind(k.keep_monthly)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         }
         self.get_snapshot_set(id).await
@@ -141,7 +141,7 @@ impl Database {
 
     /// Stores a backup's key (already protected for this computer).
     pub async fn set_snapshot_key(&self, id: &str, key_sealed: &[u8]) -> Result<()> {
-        sqlx::query("UPDATE snapshot_sets SET key_sealed = ? WHERE id = ?").bind(key_sealed).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE snapshot_sets SET key_sealed = ? WHERE id = ?").bind(key_sealed).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -153,7 +153,7 @@ impl Database {
     }
 
     pub async fn delete_snapshot_set(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM snapshot_sets WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM snapshot_sets WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -169,7 +169,7 @@ impl Database {
         .bind(result)
         .bind(error)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -179,7 +179,7 @@ impl Database {
             .bind(now_ms())
             .bind(result)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -197,7 +197,7 @@ impl Database {
         .bind(snap.new_files)
         .bind(snap.new_bytes)
         .bind(manifest)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -237,7 +237,7 @@ impl Database {
     }
 
     pub async fn delete_snapshot(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM snapshots WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM snapshots WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 }

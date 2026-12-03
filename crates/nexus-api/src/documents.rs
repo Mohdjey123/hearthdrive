@@ -205,7 +205,7 @@ pub fn extract(path: &Path, ext: &str, size: u64) -> (&'static str, Result<Strin
         // Scanned: no text layer. Read the pages instead.
         if words < 20 && winrt::available() {
             return match winrt::ocr_pdf(path, OCR_PAGES) {
-                Ok(t) if t.split_whitespace().count() > words => ("ocr", Ok(t)),
+                Ok(t) if t.split_whitespace().count() > words => ("ocr", Ok(with_text_layer(text.as_deref().unwrap_or(""), t))),
                 _ => ("pdf", text),
             };
         }
@@ -215,6 +215,13 @@ pub fn extract(path: &Path, ext: &str, size: u64) -> (&'static str, Result<Strin
         return ("ocr", winrt::ocr_image(path));
     }
     ("none", Ok(String::new()))
+}
+
+/// What a short PDF says in its own text and what its pages look like. A
+/// misread letter in the picture must not hide a word that is really there.
+fn with_text_layer(own: &str, read: String) -> String {
+    let own = own.trim();
+    if own.is_empty() { read } else { format!("{own}\n\n{read}") }
 }
 
 /// Tags a document gets from what it says.
@@ -344,6 +351,13 @@ async fn backfill(state: &SharedState) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_pdf_keeps_its_own_words() {
+        let text = with_text_layer(" Invoice ref9b1eb8f662\n", "Invoice ref9bleb8f662 total 99 EUR".into());
+        assert!(text.contains("ref9b1eb8f662") && text.contains("99 EUR"));
+        assert_eq!(with_text_layer(" \n", "scanned".into()), "scanned");
+    }
 
     #[test]
     fn reads_text_out_of_office_xml() {

@@ -78,14 +78,14 @@ impl Database {
         .bind(&r.action)
         .bind(&r.created_by)
         .bind(r.created_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
 
     pub async fn delete_rule(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM rule_done WHERE rule_id = ?").bind(id).execute(&self.pool).await?;
-        sqlx::query("DELETE FROM rules WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM rule_done WHERE rule_id = ?").bind(id).execute(&self.writer).await?;
+        sqlx::query("DELETE FROM rules WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -94,19 +94,19 @@ impl Database {
             .bind(rule_id)
             .bind(file_id)
             .bind(at)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
     pub async fn rule_undone(&self, rule_id: &str, file_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM rule_done WHERE rule_id = ? AND file_id = ?").bind(rule_id).bind(file_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM rule_done WHERE rule_id = ? AND file_id = ?").bind(rule_id).bind(file_id).execute(&self.writer).await?;
         Ok(())
     }
 
     /// Forget which files a rule dealt with (after its conditions change).
     pub async fn reset_rule(&self, rule_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM rule_done WHERE rule_id = ?").bind(rule_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM rule_done WHERE rule_id = ?").bind(rule_id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -143,7 +143,7 @@ impl Database {
             .bind(result)
             .bind(files)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }

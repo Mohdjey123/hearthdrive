@@ -172,7 +172,7 @@ impl Database {
         .bind(&m.labels)
         .bind(m.read_at)
         .bind(&m.error)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -305,7 +305,7 @@ impl Database {
             .bind(name)
             .bind(by)
             .bind(at)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -349,13 +349,13 @@ impl Database {
             .bind(name)
             .bind(cover)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
     pub async fn delete_album(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM albums WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM albums WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -368,7 +368,7 @@ impl Database {
         .bind(root_id)
         .bind(by)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(r.rows_affected() > 0)
     }
@@ -377,7 +377,7 @@ impl Database {
         sqlx::query("DELETE FROM album_items WHERE album_id = ? AND file_id = ?")
             .bind(album)
             .bind(file_id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -390,7 +390,7 @@ impl Database {
     }
 
     pub async fn set_album_members(&self, album: &str, members: &[(String, bool)]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM album_members WHERE album_id = ?").bind(album).execute(&mut *tx).await?;
         for (member, can_add) in members {
             sqlx::query("INSERT INTO album_members (album_id, member, can_add) VALUES (?, ?, ?)")
@@ -485,7 +485,7 @@ impl Database {
         .bind(duration_ms)
         .bind(device)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

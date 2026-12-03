@@ -19,7 +19,7 @@ impl Database {
         .bind(action)
         .bind(resource)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

@@ -67,12 +67,14 @@ pub struct StorageManager {
     system_paths: Vec<PathBuf>,
     /// Locations a root may contain but never be inside of (HearthDrive data dir).
     private_paths: Vec<PathBuf>,
-    /// One rename, move, trash or restore at a time. Windows renames an open
-    /// file, so two renames of the same file at once both succeed on disk
-    /// while only one reaches the index, and the file would lose its id
-    /// (with its tags, comments, links and versions).
-    moves: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
+
+// Every change below that takes a file away from its place holds the storage
+// location's lock (`Database::lock_disk`) from the disk to the index: the
+// folder watcher must not find the place empty in between. It also allows one
+// rename at a time. Windows renames an open file, so two renames of the same
+// file at once both succeed on disk while only one reaches the index, and the
+// file would lose its id (with its tags, comments, links and versions).
 
 impl StorageManager {
     pub fn new(db: Database, device_id: String, private_paths: Vec<PathBuf>) -> Self {
@@ -82,7 +84,6 @@ impl StorageManager {
             device_id,
             system_paths: system_paths().into_iter().map(canonical).collect(),
             private_paths: private_paths.into_iter().map(canonical).collect(),
-            moves: Default::default(),
         }
     }
 
@@ -211,7 +212,7 @@ impl StorageManager {
     /// Refuses a change based on where an item was before another change
     /// moved it (two people, or two windows, renaming it at once).
     async fn still_at(&self, file: &FileEntry) -> Result<()> {
-        let now = self.db.get_file(&file.id).await?;
+        let now = self.db.get_file_to_change(&file.id).await?;
         if now.root_id != file.root_id || now.relative_path != file.relative_path {
             return Err(Code::MovedMeanwhile.with(&[("name", &file.filename)]));
         }
@@ -225,9 +226,9 @@ impl StorageManager {
         new_parent: Option<&str>,
         new_name: Option<&str>,
     ) -> Result<String> {
-        let _one = self.moves.lock().await;
-        self.still_at(file).await?;
         let root = self.writable_root(&file.root_id).await?;
+        let _disk = self.db.lock_disk(&file.root_id).await;
+        self.still_at(file).await?;
         let parent = match new_parent {
             Some(p) => paths::normalize_relative(p)?,
             None => file.parent_path.clone(),
@@ -274,9 +275,9 @@ impl StorageManager {
 
     /// Moves an entry into the root's trash so it can be restored later.
     pub async fn trash(&self, file: &FileEntry, user_id: Option<&str>) -> Result<DeletedFile> {
-        let _one = self.moves.lock().await;
-        self.still_at(file).await?;
         let root = self.writable_root(&file.root_id).await?;
+        let _disk = self.db.lock_disk(&file.root_id).await;
+        self.still_at(file).await?;
         let source = self.resolve(&root, &file.relative_path)?;
         let trash_dir = self.internal_dir(&root, TRASH_DIR).await?;
         let destination = trash_dir.join(&file.id);
@@ -309,7 +310,9 @@ impl StorageManager {
     /// Restores a trashed item to its original location (or a numbered
     /// sibling if that name is now taken). Returns the root and new path.
     pub async fn restore(&self, deleted_id: &str) -> Result<(StorageRoot, String)> {
-        let _one = self.moves.lock().await;
+        let root_id = self.db.get_deleted(deleted_id).await?.root_id;
+        let _disk = self.db.lock_disk(&root_id).await;
+        // Again: someone else may have restored it while this waited.
         let record = self.db.get_deleted(deleted_id).await?;
         let root = self.writable_root(&record.root_id).await?;
         let source = Path::new(&root.absolute_path)
@@ -330,6 +333,11 @@ impl StorageManager {
                 continue;
             }
             tokio::fs::rename(&source, &target).await?;
+            // Back into the index with its old id at once, before the watcher
+            // sees it and takes it for a new file.
+            self.db.delete_subtree(&root.id, &rel).await?;
+            self.index_now(&root, &rel, &target).await?;
+            self.db.set_id_for_path(&root.id, &rel, deleted_id).await?;
             self.db.remove_deleted(deleted_id).await?;
             return Ok((root, rel));
         }
@@ -433,12 +441,14 @@ impl StorageManager {
         if policy == ConflictPolicy::Replace {
             let rel = paths::join(&target.parent, &target.name);
             let destination = self.resolve(&target.root, &rel)?;
+            let _disk = self.db.lock_disk(&target.root.id).await;
             if let Ok(meta) = tokio::fs::symlink_metadata(&destination).await {
                 if !meta.is_file() {
                     return Err(NexusError::Conflict(format!("A folder named \"{}\" is in the way", target.name)));
                 }
                 self.keep_version(&target.root, &rel, &destination, by).await?;
                 tokio::fs::rename(&target.staging, &destination).await?;
+                self.index_now(&target.root, &rel, &destination).await?;
                 return Ok(rel);
             }
         }
@@ -460,6 +470,13 @@ impl StorageManager {
             }
         }
         Err(NexusError::Conflict("Too many files with this name".into()))
+    }
+
+    /// Writes what is at `rel` now into the index, with the lock still held,
+    /// so a scan that found the place empty a moment ago leaves it alone.
+    async fn index_now(&self, root: &StorageRoot, rel: &str, path: &Path) -> Result<()> {
+        let meta = tokio::fs::symlink_metadata(path).await?;
+        self.db.upsert_entries(&root.id, &[paths::entry(rel.to_string(), &meta)], now_ms()).await
     }
 
     /// Moves the file at `rel` into the versions folder and records it.
@@ -516,6 +533,8 @@ impl StorageManager {
     /// Puts an earlier version back. The current content becomes a version
     /// itself, so restoring can always be undone.
     pub async fn restore_version(&self, file: &FileEntry, version_id: &str, by: Option<&str>) -> Result<StorageRoot> {
+        let _disk = self.db.lock_disk(&file.root_id).await;
+        self.still_at(file).await?;
         let version = self.db.get_version(version_id).await?;
         if version.file_id != file.id {
             return Err(NexusError::NotFound("Version".into()));
@@ -536,6 +555,7 @@ impl StorageManager {
                 return Err(e);
             }
         tokio::fs::rename(&staging, &destination).await?;
+        self.index_now(&root, &file.relative_path, &destination).await?;
         self.db.delete_version(&version.id).await?;
         Ok(root)
     }

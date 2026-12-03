@@ -87,6 +87,35 @@ type GrantRow = (String, String, String, String, String, String, String);
 
 const FOLDER_COLUMNS: &str = "id, root_id, path, name, created_by, created_at";
 
+/// Replaces who a folder is shared with, inside a transaction.
+async fn write_members(tx: &mut sqlx::SqliteConnection, id: &str, members: &[(String, FolderAccess)]) -> Result<()> {
+    let current: Vec<String> = sqlx::query_scalar("SELECT member FROM folder_members WHERE folder_id = ?")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    for gone in current.iter().filter(|m| !members.iter().any(|(n, _)| n == *m)) {
+        sqlx::query("DELETE FROM folder_members WHERE folder_id = ? AND member = ?")
+            .bind(id)
+            .bind(gone)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let now = now_ms();
+    for (member, access) in members {
+        sqlx::query(
+            "INSERT INTO folder_members (folder_id, member, access, added_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(folder_id, member) DO UPDATE SET access = excluded.access",
+        )
+        .bind(id)
+        .bind(member)
+        .bind(access.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
 impl Database {
     async fn with_members(&self, rows: Vec<FolderRow>) -> Result<Vec<SharedFolder>> {
         let members: Vec<MemberRow> =
@@ -126,20 +155,22 @@ impl Database {
         Ok(self.with_members(vec![row]).await?.remove(0))
     }
 
-    pub async fn shared_folder_at(&self, root_id: &str, path: &str) -> Result<Option<SharedFolder>> {
-        let id: Option<String> = sqlx::query_scalar("SELECT id FROM shared_folders WHERE root_id = ? AND path = ?")
+    /// Shares a folder with `members`: entirely, or not at all.
+    pub async fn share_folder(
+        &self,
+        root_id: &str,
+        path: &str,
+        name: &str,
+        created_by: &str,
+        members: &[(String, FolderAccess)],
+    ) -> Result<SharedFolder> {
+        let mut tx = self.begin_write().await?;
+        let taken: Option<String> = sqlx::query_scalar("SELECT id FROM shared_folders WHERE root_id = ? AND path = ?")
             .bind(root_id)
             .bind(path)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
-        match id {
-            Some(id) => Ok(Some(self.get_shared_folder(&id).await?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn create_shared_folder(&self, root_id: &str, path: &str, name: &str, created_by: &str) -> Result<SharedFolder> {
-        if self.shared_folder_at(root_id, path).await?.is_some() {
+        if taken.is_some() {
             return Err(NexusError::Conflict("This folder is already shared".into()));
         }
         let id = new_id();
@@ -150,50 +181,29 @@ impl Database {
             .bind(name)
             .bind(created_by)
             .bind(now_ms())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        write_members(&mut tx, &id, members).await?;
+        tx.commit().await?;
         self.get_shared_folder(&id).await
     }
 
     pub async fn rename_shared_folder(&self, id: &str, name: &str) -> Result<()> {
-        sqlx::query("UPDATE shared_folders SET name = ? WHERE id = ?").bind(name).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE shared_folders SET name = ? WHERE id = ?").bind(name).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     /// Replaces who a folder is shared with. Members who stay keep the date
     /// they were added.
     pub async fn set_folder_members(&self, id: &str, members: &[(String, FolderAccess)]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        let current: Vec<String> = sqlx::query_scalar("SELECT member FROM folder_members WHERE folder_id = ?")
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-        for gone in current.iter().filter(|m| !members.iter().any(|(n, _)| n == *m)) {
-            sqlx::query("DELETE FROM folder_members WHERE folder_id = ? AND member = ?")
-                .bind(id)
-                .bind(gone)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let now = now_ms();
-        for (member, access) in members {
-            sqlx::query(
-                "INSERT INTO folder_members (folder_id, member, access, added_at) VALUES (?, ?, ?, ?) \
-                 ON CONFLICT(folder_id, member) DO UPDATE SET access = excluded.access",
-            )
-            .bind(id)
-            .bind(member)
-            .bind(access.as_str())
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        }
+        let mut tx = self.begin_write().await?;
+        write_members(&mut tx, id, members).await?;
         tx.commit().await?;
         Ok(())
     }
 
     pub async fn delete_shared_folder(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM shared_folders WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM shared_folders WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -237,7 +247,7 @@ impl Database {
         .bind(root_id)
         .bind(old_rel)
         .bind(subtree_pattern(old_rel))
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -264,7 +274,7 @@ impl Database {
         .bind(&comment.author_key)
         .bind(&comment.body)
         .bind(comment.created_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(comment)
     }
@@ -290,13 +300,68 @@ impl Database {
     }
 
     pub async fn delete_comment(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM file_comments WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM file_comments WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     /// Forgets the comments on a file that was deleted for good.
     pub async fn delete_comments_of(&self, file_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM file_comments WHERE file_id = ?").bind(file_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM file_comments WHERE file_id = ?").bind(file_id).execute(&self.writer).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn database(dir: &std::path::Path) -> Database {
+        let db = Database::open(&dir.join("nexus.db")).await.unwrap();
+        let device = db.ensure_local_device("test", "windows").await.unwrap();
+        sqlx::query(
+            "INSERT INTO storage_roots (id, device_id, name, absolute_path, root_type, created_at) VALUES ('r', ?, 'Root', 'C:/root', 'existing', 0)",
+        )
+        .bind(&device.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        db
+    }
+
+    /// Eight at once used to answer "database is locked" for some of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn many_people_share_folders_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path()).await;
+        let mut all = Vec::new();
+        for i in 0..40 {
+            let db = db.clone();
+            all.push(tokio::spawn(async move {
+                let members = vec![(format!("user:{i}"), FolderAccess::View)];
+                let folder = db.share_folder("r", &format!("f{i}"), "F", "owner", &members).await?;
+                db.set_folder_members(&folder.id, &[(format!("user:{i}"), FolderAccess::Edit), ("user:x".into(), FolderAccess::Add)]).await
+            }));
+        }
+        for one in all {
+            one.await.unwrap().unwrap();
+        }
+        assert_eq!(db.grants_for(&["user:x".into()]).await.unwrap().len(), 40);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_shared_entirely_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path()).await;
+        sqlx::query("CREATE TRIGGER full BEFORE INSERT ON folder_members BEGIN SELECT RAISE(ABORT, 'no room'); END")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let members = [("user:a".to_string(), FolderAccess::View)];
+        db.share_folder("r", "f", "F", "owner", &members).await.unwrap_err();
+        sqlx::query("DROP TRIGGER full").execute(&db.pool).await.unwrap();
+        db.share_folder("r", "f", "F", "owner", &members).await.expect("a retry must not be refused as already shared");
+        db.share_folder("r", "F", "F", "owner", &members).await.unwrap_err();
+        db.close().await;
     }
 }

@@ -1,4 +1,4 @@
-use crate::{Database, like_escape};
+use crate::{Database, SeenRows, Walk, like_escape};
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite};
 use nexus_common::types::{FileEntry, NewEntry};
 use nexus_common::{NexusError, Result};
@@ -92,6 +92,37 @@ pub struct SearchFilter {
     pub tag: Option<String>,
     /// Only files that can be opened now.
     pub available: bool,
+    /// What the person asking may see, `None` for everything.
+    pub visible: Option<Visible>,
+}
+
+/// The part of the index someone may see: whole storage locations, and
+/// folders shared with them (storage location and path).
+#[derive(Debug, Clone, Default)]
+pub struct Visible {
+    pub roots: Vec<String>,
+    pub folders: Vec<(String, String)>,
+}
+
+impl Visible {
+    /// Adds it as a condition. Done here and not on the result, which would
+    /// be cut to the limit first and could end up empty.
+    fn push(&self, q: &mut QueryBuilder<Sqlite>) {
+        q.push(" AND (0");
+        for root in &self.roots {
+            q.push(" OR root_id = ").push_bind(root.clone());
+        }
+        for (root, path) in &self.folders {
+            q.push(" OR (root_id = ").push_bind(root.clone());
+            if !path.is_empty() {
+                let (from, to) = subtree_range(path);
+                q.push(" AND (relative_path = ").push_bind(path.clone());
+                q.push(" OR (relative_path >= ").push_bind(from).push(" AND relative_path < ").push_bind(to).push("))");
+            }
+            q.push(")");
+        }
+        q.push(")");
+    }
 }
 
 /// A search for a path (`Photos/2024`, `Main\Documents\inv`,
@@ -136,9 +167,61 @@ pub(crate) fn subtree_pattern(rel: &str) -> String {
     format!("{}/%", like_escape(rel))
 }
 
+/// Everything beneath `rel`: from `rel/` up to (not including) `rel0`, as `0`
+/// follows `/`. Unlike LIKE this finds it in the index, without reading every
+/// path of the storage location.
+fn subtree_range(rel: &str) -> (String, String) {
+    (format!("{rel}/"), format!("{rel}0"))
+}
+
+/// A part of the index that a walk went through.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// The whole storage location.
+    Root,
+    /// Everything beneath a folder.
+    Beneath(&'a str),
+    /// Only what is directly in a folder.
+    Directly(&'a str),
+}
+
+/// What the index knows about a path, to tell whether it changed.
+#[derive(sqlx::FromRow)]
+struct Known {
+    row: i64,
+    at: i64,
+    relative_path: String,
+    parent_path: String,
+    filename: String,
+    is_dir: bool,
+    extension: Option<String>,
+    mime_type: Option<String>,
+    size: i64,
+    created_at: Option<i64>,
+    modified_at: Option<i64>,
+    indexed_at: i64,
+}
+
+impl Known {
+    fn is(&self, e: &NewEntry) -> bool {
+        self.relative_path == e.relative_path
+            && self.parent_path == e.parent_path
+            && self.filename == e.filename
+            && self.is_dir == e.is_dir
+            && self.extension == e.extension
+            && self.mime_type == e.mime_type
+            && self.size == e.size
+            && self.created_at == e.created_at
+            && self.modified_at == e.modified_at
+    }
+}
+
 impl Database {
     pub async fn upsert_entries(&self, root_id: &str, entries: &[NewEntry], indexed_at: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin_write().await?;
         for e in entries {
             sqlx::query(UPSERT)
                 .bind(nexus_common::new_id())
@@ -160,46 +243,184 @@ impl Database {
         Ok(())
     }
 
-    /// Removes entries under `prefix` ('' = whole root) not seen since `before`.
-    pub async fn remove_stale(&self, root_id: &str, prefix: &str, before: i64) -> Result<u64> {
-        let result = if prefix.is_empty() {
-            sqlx::query("DELETE FROM files WHERE root_id = ? AND indexed_at < ?")
+    /// Takes in what a walk saw, writing only what is new or different: a
+    /// scan of millions of unchanged files writes nothing. `indexed_at` is
+    /// when the walk began and `saw_at` when it began to look at these.
+    /// Returns the folders that were not known before.
+    pub async fn take_in(
+        &self,
+        root_id: &str,
+        entries: &[NewEntry],
+        indexed_at: i64,
+        saw_at: i64,
+        walk: &Walk,
+        seen: &mut SeenRows,
+    ) -> Result<Vec<String>> {
+        let paths: Vec<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
+        let paths = serde_json::to_string(&paths).map_err(NexusError::internal)?;
+        let _disk = self.lock_disk(root_id).await;
+        let known = sqlx::query_as::<_, Known>(
+            "SELECT f.rowid AS row, j.key AS at, f.relative_path, f.parent_path, f.filename, f.is_dir, f.extension, \
+                    f.mime_type, f.size, f.created_at, f.modified_at, f.indexed_at \
+             FROM json_each(?) j CROSS JOIN files f ON f.root_id = ? AND f.relative_path = j.value",
+        )
+        .bind(paths)
+        .bind(root_id)
+        .fetch_all(&self.writer)
+        .await?;
+        let now = nexus_common::time::now_ms();
+        let mut by_entry: Vec<Option<Known>> = Vec::new();
+        by_entry.resize_with(entries.len(), || None);
+        for k in known {
+            seen.add(k.row);
+            let at = k.at as usize;
+            by_entry[at] = Some(k);
+        }
+        let (mut write, mut folders) = (Vec::new(), Vec::new());
+        for (e, known) in entries.iter().zip(&by_entry) {
+            let leave = match known {
+                // Looked at again since: that is newer than what the walk saw.
+                Some(k) => k.is(e) || (saw_at..=now).contains(&k.indexed_at),
+                None => walk.is_gone(&e.relative_path),
+            };
+            if leave {
+                continue;
+            }
+            if e.is_dir && known.is_none() {
+                folders.push(e.relative_path.clone());
+            }
+            write.push(e.clone());
+        }
+        self.upsert_entries(root_id, &write, indexed_at).await?;
+        Ok(folders)
+    }
+
+    /// Removes what is in the index but was not seen by a walk that began at
+    /// `started`. What was added or changed since then stays.
+    pub async fn remove_unseen(&self, root_id: &str, scope: Scope<'_>, started: i64, seen: &SeenRows) -> Result<u64> {
+        // "Not since": also what a wrong clock put far into the future. What
+        // is added while this runs is only a little later than `now`.
+        const OLD: &str = "(indexed_at < ? OR indexed_at > ?)";
+        const PAGE: usize = 50_000;
+        let now = nexus_common::time::now_ms().saturating_add(24 * 60 * 60 * 1000);
+        let mut removed = 0;
+        let mut after = 0i64;
+        loop {
+            let (more, rows): (bool, Vec<(i64, String)>) = match scope {
+                Scope::Root => {
+                    let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(format!(
+                        "SELECT rowid FROM files NOT INDEXED WHERE rowid > ? AND root_id = ? AND {OLD} ORDER BY rowid LIMIT {PAGE}"
+                    )))
+                    .bind(after)
+                    .bind(root_id)
+                    .bind(started)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?;
+                    after = rows.last().map(|r| r.0).unwrap_or(after);
+                    (rows.len() == PAGE, rows.into_iter().map(|r| (r.0, String::new())).collect())
+                }
+                Scope::Beneath(rel) => {
+                    let (from, to) = subtree_range(rel);
+                    let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(format!(
+                        "SELECT rowid FROM files WHERE root_id = ? AND relative_path >= ? AND relative_path < ? AND {OLD}"
+                    )))
+                    .bind(root_id)
+                    .bind(from)
+                    .bind(to)
+                    .bind(started)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?;
+                    (false, rows.into_iter().map(|r| (r.0, String::new())).collect())
+                }
+                Scope::Directly(rel) => {
+                    let rows = sqlx::query_as(AssertSqlSafe(format!(
+                        "SELECT rowid, relative_path FROM files WHERE root_id = ? AND parent_path = ? AND {OLD}"
+                    )))
+                    .bind(root_id)
+                    .bind(rel)
+                    .bind(started)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?;
+                    (false, rows)
+                }
+            };
+            let unseen: Vec<(i64, String)> = rows.into_iter().filter(|(row, _)| !seen.has(*row)).collect();
+            for part in unseen.chunks(500) {
+                let _disk = self.lock_disk(root_id).await;
+                let list = serde_json::to_string(&part.iter().map(|(row, _)| row).collect::<Vec<_>>()).map_err(NexusError::internal)?;
+                let still: Vec<(i64, String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
+                    "SELECT rowid, relative_path, is_dir FROM files \
+                     WHERE rowid IN (SELECT value FROM json_each(?)) AND root_id = ? AND {OLD}"
+                )))
+                .bind(list)
                 .bind(root_id)
-                .bind(before)
-                .execute(&self.pool)
-                .await?
-        } else {
-            sqlx::query(
-                "DELETE FROM files WHERE root_id = ? AND relative_path LIKE ? ESCAPE '\\' AND indexed_at < ?",
-            )
-            .bind(root_id)
-            .bind(subtree_pattern(prefix))
-            .bind(before)
-            .execute(&self.pool)
-            .await?
-        };
-        Ok(result.rows_affected())
+                .bind(started)
+                .bind(now)
+                .fetch_all(&self.writer)
+                .await?;
+                if matches!(scope, Scope::Directly(_)) {
+                    for (_, path, _) in &still {
+                        removed += self.delete_subtree(root_id, path).await?;
+                    }
+                } else {
+                    let list = serde_json::to_string(&still.iter().map(|(row, ..)| row).collect::<Vec<_>>()).map_err(NexusError::internal)?;
+                    removed += sqlx::query("DELETE FROM files WHERE rowid IN (SELECT value FROM json_each(?))")
+                        .bind(list)
+                        .execute(&self.writer)
+                        .await?
+                        .rows_affected();
+                }
+            }
+            if !more {
+                return Ok(removed);
+            }
+        }
     }
 
     /// Removes an entry and, for folders, everything beneath it.
     pub async fn delete_subtree(&self, root_id: &str, rel: &str) -> Result<u64> {
-        let result = sqlx::query(
-            "DELETE FROM files WHERE root_id = ? AND (relative_path = ? OR relative_path LIKE ? ESCAPE '\\')",
-        )
-        .bind(root_id)
-        .bind(rel)
-        .bind(subtree_pattern(rel))
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected())
+        self.note_gone(root_id, rel);
+        // Most paths that vanish were never in the index (temporary files) or
+        // are files: no transaction, and no search beneath, for those.
+        let is_dir: Option<bool> = sqlx::query_scalar("SELECT is_dir FROM files WHERE root_id = ? AND relative_path = ?")
+            .bind(root_id)
+            .bind(rel)
+            .fetch_optional(&self.writer)
+            .await?;
+        let (from, to) = subtree_range(rel);
+        let beneath = if is_dir == Some(false) {
+            0
+        } else {
+            sqlx::query("DELETE FROM files WHERE root_id = ? AND relative_path >= ? AND relative_path < ?")
+                .bind(root_id)
+                .bind(from)
+                .bind(to)
+                .execute(&self.writer)
+                .await?
+                .rows_affected()
+        };
+        if is_dir.is_none() {
+            return Ok(beneath);
+        }
+        let own = sqlx::query("DELETE FROM files WHERE root_id = ? AND relative_path = ?")
+            .bind(root_id)
+            .bind(rel)
+            .execute(&self.writer)
+            .await?;
+        Ok(beneath + own.rows_affected())
     }
 
     pub async fn subtree_size(&self, root_id: &str, rel: &str) -> Result<i64> {
+        let (from, to) = subtree_range(rel);
         let size: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(size), 0) FROM files WHERE root_id = ? AND relative_path LIKE ? ESCAPE '\\'",
+            "SELECT COALESCE(SUM(size), 0) FROM files WHERE root_id = ? AND relative_path >= ? AND relative_path < ?",
         )
         .bind(root_id)
-        .bind(subtree_pattern(rel))
+        .bind(from)
+        .bind(to)
         .fetch_one(&self.pool)
         .await?;
         Ok(size)
@@ -241,6 +462,28 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| NexusError::NotFound("file".into()))
+    }
+
+    /// [`get_file`](Self::get_file) for who is about to change it and holds
+    /// its storage location's lock: not behind everyone who is only reading.
+    pub async fn get_file_to_change(&self, id: &str) -> Result<FileEntry> {
+        sqlx::query_as::<_, FileEntry>(AssertSqlSafe(format!("SELECT {FILE_COLUMNS} FROM files WHERE id = ?")))
+            .bind(id)
+            .fetch_optional(&self.writer)
+            .await?
+            .ok_or_else(|| NexusError::NotFound("file".into()))
+    }
+
+    /// Which of these paths are in the index, and whether they are folders.
+    pub async fn known_paths(&self, root_id: &str, paths: &[String]) -> Result<Vec<(String, bool)>> {
+        let list = serde_json::to_string(paths).map_err(NexusError::internal)?;
+        Ok(sqlx::query_as(
+            "SELECT j.value, f.is_dir FROM json_each(?) j CROSS JOIN files f ON f.root_id = ? AND f.relative_path = j.value",
+        )
+        .bind(list)
+        .bind(root_id)
+        .fetch_all(&self.writer)
+        .await?)
     }
 
     pub async fn get_file_by_path(&self, root_id: &str, rel: &str) -> Result<Option<FileEntry>> {
@@ -327,6 +570,9 @@ impl Database {
         if f.available {
             q.push(" AND availability = 'online'");
         }
+        if let Some(visible) = &f.visible {
+            visible.push(&mut q);
+        }
         if text.is_empty() {
             q.push(" ORDER BY is_dir DESC, modified_at DESC");
         } else if path.is_some() {
@@ -376,13 +622,13 @@ impl Database {
         Ok(groups)
     }
 
-    pub async fn recent_files(&self, limit: i64) -> Result<Vec<FileEntry>> {
-        Ok(sqlx::query_as::<_, FileEntry>(AssertSqlSafe(format!(
-            "SELECT {FILE_COLUMNS} FROM files WHERE is_dir = 0 ORDER BY modified_at DESC LIMIT ?"
-        )))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?)
+    pub async fn recent_files(&self, visible: Option<&Visible>, offset: i64, limit: i64) -> Result<Vec<FileEntry>> {
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files WHERE is_dir = 0"));
+        if let Some(visible) = visible {
+            visible.push(&mut q);
+        }
+        q.push(" ORDER BY modified_at DESC LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
+        Ok(q.build_query_as::<FileEntry>().fetch_all(&self.pool).await?)
     }
 
     pub async fn root_stats(&self, root_id: &str) -> Result<RootStats> {
@@ -429,12 +675,14 @@ impl Database {
             .bind(at)
             .bind(id)
             .bind(expected_modified)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
-    /// Updates the index after a rename or move, keeping every file id.
+    /// Updates the index after a rename or move, keeping every file id. To be
+    /// called with the storage location's lock held since before the change
+    /// on the disk ([`lock_disk`](Self::lock_disk)).
     #[allow(clippy::too_many_arguments)]
     pub async fn move_entry(
         &self,
@@ -447,24 +695,51 @@ impl Database {
         mime_type: Option<String>,
         is_dir: bool,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let now = nexus_common::time::now_ms();
+        let (from, to) = subtree_range(old_rel);
+        let mut tx = self.begin_write().await?;
+        if !new_rel.eq_ignore_ascii_case(old_rel) {
+            // Nothing was there on the disk: what the index still has there
+            // is left over from an earlier file.
+            let (new_from, new_to) = subtree_range(new_rel);
+            sqlx::query(
+                "DELETE FROM files WHERE root_id = ?1 AND relative_path >= ?2 AND relative_path < ?3 \
+                 AND NOT (relative_path >= ?4 AND relative_path < ?5)",
+            )
+            .bind(root_id)
+            .bind(new_from)
+            .bind(new_to)
+            .bind(&from)
+            .bind(&to)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM files WHERE root_id = ? AND relative_path = ?")
+                .bind(root_id)
+                .bind(new_rel)
+                .execute(&mut *tx)
+                .await?;
+        }
         if is_dir {
             let old_len = old_rel.chars().count() as i64;
             sqlx::query(
                 "UPDATE files SET \
                     relative_path = ?1 || substr(relative_path, ?2 + 1), \
-                    parent_path = ?1 || substr(parent_path, ?2 + 1) \
-                 WHERE root_id = ?3 AND relative_path LIKE ?4 ESCAPE '\\'",
+                    parent_path = ?1 || substr(parent_path, ?2 + 1), \
+                    indexed_at = ?6 \
+                 WHERE root_id = ?3 AND relative_path >= ?4 AND relative_path < ?5",
             )
             .bind(new_rel)
             .bind(old_len)
             .bind(root_id)
-            .bind(subtree_pattern(old_rel))
+            .bind(&from)
+            .bind(&to)
+            .bind(now)
             .execute(&mut *tx)
             .await?;
         }
         sqlx::query(
-            "UPDATE files SET relative_path = ?, parent_path = ?, filename = ?, extension = ?, mime_type = ? \
+            "UPDATE files SET relative_path = ?, parent_path = ?, filename = ?, extension = ?, mime_type = ?, \
+                indexed_at = ? \
              WHERE root_id = ? AND relative_path = ?",
         )
         .bind(new_rel)
@@ -472,11 +747,15 @@ impl Database {
         .bind(new_name)
         .bind(extension)
         .bind(mime_type)
+        .bind(now)
         .bind(root_id)
         .bind(old_rel)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        if !new_rel.eq_ignore_ascii_case(old_rel) {
+            self.note_gone(root_id, old_rel);
+        }
         Ok(())
     }
 
@@ -486,7 +765,7 @@ impl Database {
             .bind(id)
             .bind(root_id)
             .bind(rel)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -506,5 +785,111 @@ mod tests {
         assert_eq!(path_pattern("2024/*.jpg").as_deref(), Some("%2024/%.jpg%"));
         assert_eq!(path_pattern("a/b?c").as_deref(), Some("%a/b_c%"));
         assert_eq!(path_pattern("50%_off/x").as_deref(), Some(r"%50\%\_off/x%"));
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    async fn database() -> Database {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(&db.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO storage_roots (id, device_id, name, absolute_path, root_type, created_at) \
+             VALUES ('r', 'd', 'Root', 'C:/root', 'existing', 0)",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        db
+    }
+
+    fn entry(path: &str, is_dir: bool, size: i64) -> NewEntry {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        NewEntry {
+            relative_path: path.into(),
+            parent_path: parent.into(),
+            filename: name.into(),
+            is_dir,
+            extension: None,
+            mime_type: None,
+            size,
+            created_at: Some(1),
+            modified_at: Some(size),
+        }
+    }
+
+    async fn paths(db: &Database) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT relative_path, indexed_at FROM files ORDER BY relative_path").fetch_all(&db.pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_scan_writes_only_what_changed_and_drops_what_is_gone() {
+        let db = database().await;
+        let all = [entry("a", true, 0), entry("a/same", false, 1), entry("a/changed", false, 1), entry("a/gone", false, 1), entry("a0", false, 1)];
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        let id = db.get_file_by_path("r", "a/changed").await.unwrap().unwrap().id;
+
+        let (walk, mut seen) = (db.start_walk("r"), SeenRows::default());
+        // Moved away after the walk had seen it: not to be brought back.
+        db.delete_subtree("r", "left").await.unwrap();
+        let now = [entry("a", true, 0), entry("a/same", false, 1), entry("a/changed", false, 2), entry("a/new", true, 0), entry("left/x", false, 1)];
+        let folders = db.take_in("r", &now, 20, 20, &walk, &mut seen).await.unwrap();
+        assert_eq!(folders, ["a/new"]);
+        // Added by someone else during the walk: to be kept.
+        db.upsert_entries("r", &[entry("a/during", false, 1)], 21).await.unwrap();
+        assert_eq!(db.remove_unseen("r", Scope::Beneath("A"), 20, &seen).await.unwrap(), 1);
+        let left = [("a", 10), ("a/changed", 20), ("a/during", 21), ("a/new", 20), ("a/same", 10), ("a0", 10)];
+        assert_eq!(paths(&db).await, left.map(|(p, t)| (p.to_string(), t)));
+        assert_eq!(db.get_file_by_path("r", "a/changed").await.unwrap().unwrap().id, id, "the id stays");
+        assert_eq!(db.remove_unseen("r", Scope::Root, 20, &seen).await.unwrap(), 1, "a0");
+        // Added while the rest is being removed, or with the clock years ahead.
+        let soon = nexus_common::time::now_ms() + 5_000;
+        db.upsert_entries("r", &[entry("a/soon", false, 1)], soon).await.unwrap();
+        db.upsert_entries("r", &[entry("a/wrong clock", false, 1)], soon * 2).await.unwrap();
+        assert_eq!(db.remove_unseen("r", Scope::Root, 20, &seen).await.unwrap(), 1);
+        assert!(db.get_file_by_path("r", "a/soon").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn looking_directly_in_a_folder_removes_whole_folders_that_are_gone() {
+        let db = database().await;
+        let all = [entry("a", true, 0), entry("a/b", true, 0), entry("a/b/c", false, 1), entry("a/d", true, 0), entry("a/d/e", false, 1)];
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        let (walk, mut seen) = (db.start_walk("r"), SeenRows::default());
+        db.take_in("r", &[entry("a/d", true, 0)], 20, 20, &walk, &mut seen).await.unwrap();
+        db.remove_unseen("r", Scope::Directly("a"), 20, &seen).await.unwrap();
+        assert_eq!(paths(&db).await.into_iter().map(|p| p.0).collect::<Vec<_>>(), ["a", "a/d", "a/d/e"]);
+    }
+
+    #[tokio::test]
+    async fn a_move_replaces_what_the_index_wrongly_has_there() {
+        let db = database().await;
+        let all = [entry("a", true, 0), entry("a/%x", false, 1), entry("a.txt", false, 1), entry("b", true, 0), entry("b/old", false, 1), entry("b2", false, 1)];
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        let id = db.get_file_by_path("r", "a/%x").await.unwrap().unwrap().id;
+        db.move_entry("r", "a", "B", "", "B", None, None, true).await.unwrap();
+        assert_eq!(paths(&db).await.into_iter().map(|p| p.0).collect::<Vec<_>>(), ["a.txt", "B", "B/%x", "b2"]);
+        assert_eq!(db.get_file(&id).await.unwrap().parent_path, "B");
+        assert!(db.get_file(&id).await.unwrap().indexed_at > 10, "a scan under way must not drop it");
+        // Only the case: the same rows, nothing removed.
+        db.move_entry("r", "B", "b", "", "b", None, None, true).await.unwrap();
+        assert_eq!(db.get_file(&id).await.unwrap().relative_path, "b/%x");
+    }
+
+    #[tokio::test]
+    async fn searches_count_only_what_may_be_seen() {
+        let db = database().await;
+        let mut all: Vec<_> = (0..50).map(|i| entry(&format!("others/note {i}"), false, 1000 + i)).collect();
+        all.extend([entry("mine", true, 0), entry("mine/note", false, 1), entry("mine too/note", false, 1)]);
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        let visible = Visible { roots: vec![], folders: vec![("r".into(), "Mine".into())] };
+        let f = SearchFilter { query: "note".into(), visible: Some(visible.clone()), ..Default::default() };
+        let found = db.search(&f, 0, 5).await.unwrap();
+        assert_eq!(found.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(), ["mine/note"]);
+        assert_eq!(db.recent_files(Some(&visible), 0, 5).await.unwrap().len(), 1);
+        assert_eq!(db.recent_files(Some(&Visible::default()), 0, 5).await.unwrap().len(), 0);
+        assert_eq!(db.recent_files(None, 0, 5).await.unwrap().len(), 5);
     }
 }

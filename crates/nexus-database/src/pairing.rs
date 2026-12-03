@@ -24,7 +24,7 @@ impl Database {
     pub async fn create_pairing_session(&self, code_hash: &str, created_by: Option<&str>, expires_at: i64) -> Result<String> {
         let id = new_id();
         let now = now_ms();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE pairing_sessions SET closed_at = ? WHERE closed_at IS NULL")
             .bind(now)
             .execute(&mut *tx)
@@ -57,7 +57,7 @@ impl Database {
         sqlx::query("UPDATE pairing_sessions SET closed_at = COALESCE(closed_at, ?) WHERE id = ?")
             .bind(now_ms())
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -87,7 +87,7 @@ impl Database {
         .bind(req.version)
         .bind(req.remote_ip)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.get_pairing_request(&id).await
     }
@@ -120,7 +120,7 @@ impl Database {
         .bind(now_ms())
         .bind(decided_by)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(done.rows_affected() > 0)
     }
@@ -135,7 +135,7 @@ impl Database {
         )
         .bind(GRACE_MS)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

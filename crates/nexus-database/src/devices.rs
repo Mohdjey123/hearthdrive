@@ -46,7 +46,7 @@ impl Database {
         .bind(device.last_seen)
         .bind(&device.status)
         .bind(device.created_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.set_setting(LOCAL_DEVICE_KEY, &device.id).await?;
         Ok(device)
@@ -72,7 +72,7 @@ impl Database {
         sqlx::query("UPDATE devices SET name = ? WHERE id = ?")
             .bind(name)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -81,7 +81,7 @@ impl Database {
         sqlx::query("UPDATE devices SET last_seen = ?, status = 'online' WHERE id = ?")
             .bind(now_ms())
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -92,7 +92,7 @@ impl Database {
             .bind(public_key)
             .bind(version)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -126,7 +126,7 @@ impl Database {
         .bind(addresses)
         .bind(now)
         .bind(peer.version)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -135,7 +135,7 @@ impl Database {
     pub async fn delete_peer_device(&self, id: &str) -> Result<bool> {
         let done = sqlx::query("DELETE FROM devices WHERE id = ? AND is_local = 0")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(done.rows_affected() > 0)
     }
@@ -145,7 +145,7 @@ impl Database {
         sqlx::query("UPDATE devices SET blocked_at = ? WHERE id = ? AND is_local = 0")
             .bind(blocked.then(now_ms))
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -154,7 +154,7 @@ impl Database {
         sqlx::query("UPDATE devices SET role = ? WHERE id = ? AND is_local = 0")
             .bind(role)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -166,7 +166,7 @@ impl Database {
             .bind(macs)
             .bind(broadcast)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -194,7 +194,7 @@ impl Database {
         .bind(addresses)
         .bind(version)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -202,7 +202,7 @@ impl Database {
     pub async fn mark_peer_offline(&self, id: &str) -> Result<()> {
         sqlx::query("UPDATE devices SET status = 'offline', latency_ms = NULL WHERE id = ? AND is_local = 0")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -254,7 +254,7 @@ impl Database {
         .bind(peer.version)
         .bind(roots)
         .bind(by)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(existing.is_none())
     }
@@ -269,7 +269,7 @@ impl Database {
         let mut gone = Vec::new();
         for (id,) in introduced {
             if !keep.contains(&id) {
-                sqlx::query("DELETE FROM devices WHERE id = ? AND introduced_by = ?").bind(&id).bind(by).execute(&self.pool).await?;
+                sqlx::query("DELETE FROM devices WHERE id = ? AND introduced_by = ?").bind(&id).bind(by).execute(&self.writer).await?;
                 gone.push(id);
             }
         }
@@ -282,7 +282,7 @@ impl Database {
         sqlx::query("UPDATE devices SET allowed_roots = ? WHERE id = ? AND is_local = 0")
             .bind(json)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }

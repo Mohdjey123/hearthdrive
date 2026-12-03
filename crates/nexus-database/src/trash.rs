@@ -21,7 +21,7 @@ impl Database {
         .bind(&d.trash_name)
         .bind(d.deleted_at)
         .bind(&d.deleted_by)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -45,7 +45,7 @@ impl Database {
     pub async fn remove_deleted(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM deleted_files WHERE id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }

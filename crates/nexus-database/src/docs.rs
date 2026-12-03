@@ -217,7 +217,7 @@ impl Database {
         .bind(date)
         .bind(sender)
         .bind(amount)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -239,7 +239,7 @@ impl Database {
         .bind(&e.note)
         .bind(by)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -302,7 +302,7 @@ impl Database {
         // indexed, so looking it up there reads every document's text. The
         // first statement writes, so the transaction waits for the write
         // lock instead of failing when another write lands in between.
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let old = sqlx::query_scalar::<_, i64>("DELETE FROM doc_text_rows WHERE file_id = ? RETURNING row")
             .bind(&file.id)
             .fetch_optional(&mut *tx)
@@ -371,7 +371,7 @@ impl Database {
     /// Replaces the tags people gave a file (`auto` false) or the ones HearthDrive
     /// gave it (`auto` true).
     pub async fn set_file_tags(&self, file: &FileEntry, tags: &[String], auto: bool, by: &str, at: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM file_tags WHERE file_id = ? AND auto = ?")
             .bind(&file.id)
             .bind(auto)
@@ -406,7 +406,7 @@ impl Database {
             .bind(tag)
             .bind(by)
             .bind(at)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         }
         Ok(())

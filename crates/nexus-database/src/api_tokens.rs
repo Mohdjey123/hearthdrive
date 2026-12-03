@@ -31,7 +31,7 @@ impl Database {
         .bind(t.read_only)
         .bind(t.created_at)
         .bind(t.expires_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -56,12 +56,12 @@ impl Database {
     }
 
     pub async fn delete_api_token(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM api_tokens WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM api_tokens WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     pub async fn api_token_used(&self, id: &str, at: i64) -> Result<()> {
-        sqlx::query("UPDATE api_tokens SET last_used = ? WHERE id = ?").bind(at).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE api_tokens SET last_used = ? WHERE id = ?").bind(at).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 }

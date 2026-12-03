@@ -222,8 +222,7 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
     let name = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&default_name).to_string();
     let dir = Directory::load(&s).await?;
     let members = members_of(&dir, req.members)?;
-    let folder = s.db.create_shared_folder(&root.id, &path, &name, &user.username).await?;
-    s.db.set_folder_members(&folder.id, &members).await?;
+    let folder = s.db.share_folder(&root.id, &path, &name, &user.username, &members).await?;
     audit(&s, &user, "folder.shared", Some(&format!("{}/{}", root.name, path))).await;
     let roots = roots_by_id(&s).await?;
     Ok((StatusCode::CREATED, Json(view_of(&s, &dir, &roots, s.db.get_shared_folder(&folder.id).await?).await?)))

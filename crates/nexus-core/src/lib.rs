@@ -145,6 +145,9 @@ pub async fn run_with(
         format!("port {} is in use — is HearthDrive already running?", config.port)
     })?;
     let address = listener.local_addr()?;
+    // Left by a sudden stop. With the port taken again the app would believe
+    // it and use its old key, while the database may still take minutes.
+    let _ = std::fs::remove_file(config.data_dir.join(RUNTIME_FILE));
     let db = Database::open(&config.data_dir.join("nexus.db")).await.context("opening database")?;
 
     let host = config.device_name.clone().unwrap_or_else(hostname);
@@ -226,11 +229,18 @@ pub async fn run_with(
     // Keep the database's write-ahead log from growing without bound.
     let checkpoint_db = db.clone();
     tokio::spawn(async move {
+        // Soon after the start too, when the last run left a large log.
+        let mut pause = 15;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-            if let Err(e) = checkpoint_db.checkpoint().await {
-                tracing::debug!(error = %e, "database checkpoint skipped");
-            }
+            tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            pause = match checkpoint_db.checkpoint().await {
+                Ok(true) => 20,
+                Ok(false) => 300,
+                Err(e) => {
+                    tracing::debug!(error = %e, "database checkpoint skipped");
+                    60
+                }
+            };
         }
     });
 

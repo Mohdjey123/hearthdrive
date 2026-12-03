@@ -592,10 +592,10 @@ pub async fn restore(
     user.require(Action::Write)?;
     let deleted = s.db.get_deleted(&id).await?;
     user.require_access(&deleted.root_id, &deleted.original_path, Need::Change)?;
+    // It is back in the index with its old id; this adds what is inside it.
     let (root, rel) = s.storage.restore(&id).await?;
     s.indexer.reindex_path(&root, &rel).await?;
-    // Give the restored entry back its original id.
-    let _ = s.db.set_id_for_path(&root.id, &rel, &id).await;
+    s.events.emit(Event::FileCreated { root_id: root.id.clone(), path: rel.clone() });
     let entry = match s.db.get_file(&id).await {
         Ok(e) => e,
         Err(_) => s
@@ -729,13 +729,46 @@ pub async fn search(
         max_size: q.max_size,
         tag: q.tag.clone(),
         available,
+        visible: user.visible(),
     };
     let limit = clamp_limit(q.limit, 100, 500);
-    let mut found = s.db.search(&filter, q.offset.unwrap_or(0).max(0), limit + 1).await?;
-    let has_more = found.len() as i64 > limit;
-    found.truncate(limit as usize);
-    found.retain(|f| user.may(&f.root_id, &f.relative_path, Need::Read));
+    let offset = q.offset.unwrap_or(0).max(0);
+    let (found, has_more) = readable(&s, &user, Some(&filter), offset, limit).await?;
     Ok(Json(SearchResponse { items: with_roots(&s, found).await?, has_more }))
+}
+
+/// `limit` files a search finds (or the newest ones, without a search) from
+/// `offset` on, counting only those the caller may read, and whether there
+/// are more.
+async fn readable(
+    s: &AppState,
+    user: &AuthUser,
+    search: Option<&nexus_database::SearchFilter>,
+    offset: i64,
+    limit: i64,
+) -> ApiResult<(Vec<FileEntry>, bool)> {
+    // Who sees everything needs no counting from the start.
+    let (mut from, skip) = if user.is_limited() { (0, offset) } else { (offset, 0) };
+    let wanted = (skip + limit + 1) as usize;
+    let mut found = Vec::new();
+    let visible = user.visible();
+    loop {
+        let count = (wanted - found.len()) as i64;
+        let count = if user.is_limited() { count.max(100) } else { count };
+        let batch = match search {
+            Some(filter) => s.db.search(filter, from, count).await?,
+            None => s.db.recent_files(visible.as_ref(), from, count).await?,
+        };
+        from += count;
+        let last = (batch.len() as i64) < count;
+        found.extend(batch.into_iter().filter(|f| user.may(&f.root_id, &f.relative_path, Need::Read)));
+        if last || found.len() >= wanted {
+            break;
+        }
+    }
+    let has_more = found.len() >= wanted;
+    found.truncate((skip + limit) as usize);
+    Ok((found.split_off((skip as usize).min(found.len())), has_more))
 }
 
 #[derive(Deserialize)]
@@ -749,7 +782,7 @@ pub async fn recent(
     Query(q): Query<RecentQuery>,
 ) -> ApiResult<Json<Vec<FoundItem>>> {
     user.require(Action::Read)?;
-    let mut files = s.db.recent_files(clamp_limit(q.limit, 20, 200)).await?;
-    files.retain(|f| user.may(&f.root_id, &f.relative_path, Need::Read));
+    let limit = clamp_limit(q.limit, 20, 200);
+    let (files, _) = readable(&s, &user, None, 0, limit).await?;
     Ok(Json(with_roots(&s, files).await?))
 }

@@ -131,7 +131,7 @@ impl Database {
             .bind(owner)
             .bind(now)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         self.get_upload(&id).await
     }
@@ -145,12 +145,12 @@ impl Database {
     }
 
     pub async fn touch_upload(&self, id: &str) -> Result<()> {
-        sqlx::query("UPDATE uploads SET updated_at = ? WHERE id = ?").bind(now_ms()).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE uploads SET updated_at = ? WHERE id = ?").bind(now_ms()).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     pub async fn delete_upload(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM uploads WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM uploads WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -175,7 +175,7 @@ impl Database {
             .bind(&v.content_hash)
             .bind(v.created_at)
             .bind(&v.created_by)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -199,7 +199,7 @@ impl Database {
     }
 
     pub async fn delete_version(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM file_versions WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM file_versions WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -244,7 +244,7 @@ impl Database {
         .bind(p.created_role)
         .bind(now_ms())
         .bind(p.keep_days)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.get_sync_pair(&id).await
     }
@@ -265,19 +265,19 @@ impl Database {
 
     pub async fn update_sync_pair(&self, id: &str, enabled: Option<bool>, mode: Option<&str>, keep_days: Option<i64>) -> Result<SyncPair> {
         if let Some(days) = keep_days {
-            sqlx::query("UPDATE sync_pairs SET keep_days = ? WHERE id = ?").bind(days).bind(id).execute(&self.pool).await?;
+            sqlx::query("UPDATE sync_pairs SET keep_days = ? WHERE id = ?").bind(days).bind(id).execute(&self.writer).await?;
         }
         if let Some(enabled) = enabled {
-            sqlx::query("UPDATE sync_pairs SET enabled = ? WHERE id = ?").bind(enabled).bind(id).execute(&self.pool).await?;
+            sqlx::query("UPDATE sync_pairs SET enabled = ? WHERE id = ?").bind(enabled).bind(id).execute(&self.writer).await?;
         }
         if let Some(mode) = mode {
-            sqlx::query("UPDATE sync_pairs SET mode = ? WHERE id = ?").bind(mode).bind(id).execute(&self.pool).await?;
+            sqlx::query("UPDATE sync_pairs SET mode = ? WHERE id = ?").bind(mode).bind(id).execute(&self.writer).await?;
         }
         self.get_sync_pair(id).await
     }
 
     pub async fn delete_sync_pair(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sync_pairs WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM sync_pairs WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -293,7 +293,7 @@ impl Database {
         .bind(result)
         .bind(error)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -303,7 +303,7 @@ impl Database {
             .bind(now_ms())
             .bind(result)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -329,14 +329,14 @@ impl Database {
         .bind(f.is_dir)
         .bind(f.size)
         .bind(f.gone_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
 
     /// Forgets held paths (and everything under them).
     pub async fn release_held(&self, pair_id: &str, rel_paths: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for rel in rel_paths {
             sqlx::query("DELETE FROM copy_held WHERE pair_id = ? AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\\')")
                 .bind(pair_id)
@@ -364,7 +364,7 @@ impl Database {
         pair_id: &str,
         changes: &[StateChange],
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for (path, change) in changes {
             match change {
                 Some((l, r)) => {

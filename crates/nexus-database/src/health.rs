@@ -62,7 +62,7 @@ impl Database {
 
     /// Records a finished full read and replaces the root's damaged files.
     pub async fn record_root_check(&self, check: &RootCheck, damaged: &[DamagedFile]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(
             "INSERT INTO root_checks (root_id, checked_at, files, bytes, damaged, result) VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT (root_id) DO UPDATE SET checked_at = excluded.checked_at, files = excluded.files, \
@@ -123,7 +123,7 @@ impl Database {
         if let Some((root_id,)) = root {
             sqlx::query("UPDATE root_checks SET damaged = MAX(damaged - 1, 0) WHERE root_id = ?")
                 .bind(root_id)
-                .execute(&self.pool)
+                .execute(&self.writer)
                 .await?;
         }
         Ok(())
@@ -142,7 +142,7 @@ impl Database {
         .bind(root_id)
         .bind(online)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

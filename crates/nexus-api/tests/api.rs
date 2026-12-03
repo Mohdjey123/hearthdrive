@@ -440,6 +440,56 @@ async fn renaming_a_file_twice_at_once_keeps_its_id() {
 }
 
 #[tokio::test]
+async fn changing_files_while_the_watcher_looks_keeps_id_and_versions() {
+    let h = harness([127, 0, 0, 1]).await;
+    let app = &h.app;
+    let (s, _) = call(app, Method::POST, "/api/v1/setup", None,
+        Some(json!({"node_name": "Desk", "username": "owner", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let t = LOCAL_TOKEN;
+    let base = h.storage.path();
+    let (_, v) = call(app, Method::POST, "/api/v1/storage/roots", Some(t), Some(json!({"path": base.to_string_lossy()}))).await;
+    let root = v["id"].as_str().unwrap().to_string();
+    wait_for_scan(app, t, &root).await;
+
+    // What the watcher does after each change, but without its pauses.
+    let (indexer, db, id) = (h.state.indexer.clone(), h.state.db.clone(), root.clone());
+    let watcher = tokio::spawn(async move {
+        let root = db.get_root(&id).await.unwrap();
+        loop {
+            for path in ["a.txt", "b.txt"] {
+                let _ = indexer.reindex_path(&root, path).await;
+            }
+            let _ = indexer.scan_root(&root).await;
+        }
+    });
+
+    let (s, v) = upload(app, t, &root, "", "a.txt", b"0").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let id = v["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/v1/files/{id}");
+    for i in 1..=25 {
+        let (s, v) = upload(app, t, &root, "", "a.txt&on_conflict=replace", format!("{i}").as_bytes()).await;
+        assert_eq!((s, &v["id"]), (StatusCode::CREATED, &json!(id)), "{i}: replaced, {v}");
+        let (_, versions) = call(app, Method::GET, &format!("{uri}/versions"), Some(t), None).await;
+        let version = versions[0]["id"].as_str().expect("a version is kept").to_string();
+        let (s, v) = call(app, Method::POST, &format!("{uri}/versions/{version}/restore"), Some(t), None).await;
+        assert_eq!(s, StatusCode::OK, "{i}: earlier version, {v}");
+        for name in ["b.txt", "a.txt"] {
+            let (s, v) = call(app, Method::PATCH, &uri, Some(t), Some(json!({"name": name}))).await;
+            assert_eq!(s, StatusCode::OK, "{i}: renamed, {v}");
+        }
+        let (s, v) = call(app, Method::DELETE, &uri, Some(t), None).await;
+        assert_eq!(s, StatusCode::OK, "{i}: trashed, {v}");
+        let (s, v) = call(app, Method::POST, &format!("/api/v1/files/{id}/restore"), Some(t), None).await;
+        assert_eq!((s, &v["id"]), (StatusCode::OK, &json!(id)), "{i}: restored, {v}");
+    }
+    watcher.abort();
+    let (_, v) = call(app, Method::GET, &format!("/api/v1/files?root_id={root}&path="), Some(t), None).await;
+    assert_eq!(names(&v), ["a.txt"], "nothing is shown twice");
+}
+
+#[tokio::test]
 async fn unknown_api_addresses_answer_with_an_error_not_the_web_page() {
     let h = harness([127, 0, 0, 1]).await;
     let (s, v) = call(&h.app, Method::GET, "/api/v1/no-such-thing", Some(LOCAL_TOKEN), None).await;

@@ -23,7 +23,7 @@ impl Database {
         .bind(password_hash)
         .bind(Role::Owner)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         if result.rows_affected() == 0 {
             return Ok(None);
@@ -80,7 +80,7 @@ impl Database {
         .bind(role)
         .bind(now)
         .bind(username)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         if result.rows_affected() == 0 {
             return Err(Code::NameTaken.with(&[("name", &username)]));
@@ -95,12 +95,12 @@ impl Database {
     /// Limits a person to some storage locations (`None`: all of them).
     pub async fn set_user_roots(&self, id: &str, roots: Option<&[String]>) -> Result<()> {
         let json = roots.map(|r| serde_json::to_string(r).unwrap_or_else(|_| "[]".into()));
-        sqlx::query("UPDATE users SET allowed_roots = ? WHERE id = ?").bind(json).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE users SET allowed_roots = ? WHERE id = ?").bind(json).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     pub async fn set_user_role(&self, id: &str, role: Role) -> Result<()> {
-        sqlx::query("UPDATE users SET role = ? WHERE id = ?").bind(role).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE users SET role = ? WHERE id = ?").bind(role).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -109,9 +109,9 @@ impl Database {
         sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
             .bind(password_hash)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
-        sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -119,7 +119,7 @@ impl Database {
     /// up stop and keep a name no new account can take (usernames have no
     /// spaces), so someone given the same name later does not inherit them.
     pub async fn delete_user(&self, id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?;
         if let Some(name) = name {
             let retired = format!("{name} (removed)");

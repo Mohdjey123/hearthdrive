@@ -57,7 +57,7 @@ impl Database {
     /// up is kept when the destination stays the same.
     pub async fn set_backup(&self, b: &NewBackup<'_>) -> Result<Backup> {
         let sources = serde_json::to_string(b.sources).map_err(NexusError::internal)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let existing: Option<(String, String, String, String)> =
             sqlx::query_as("SELECT id, device_id, root_id, path FROM backups ORDER BY created_at LIMIT 1")
                 .fetch_optional(&mut *tx)
@@ -105,12 +105,12 @@ impl Database {
     }
 
     pub async fn set_backup_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        sqlx::query("UPDATE backups SET enabled = ? WHERE id = ?").bind(enabled).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE backups SET enabled = ? WHERE id = ?").bind(enabled).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     pub async fn delete_backup(&self) -> Result<()> {
-        sqlx::query("DELETE FROM backups").execute(&self.pool).await?;
+        sqlx::query("DELETE FROM backups").execute(&self.writer).await?;
         Ok(())
     }
 
@@ -126,7 +126,7 @@ impl Database {
         .bind(result)
         .bind(error)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -148,7 +148,7 @@ impl Database {
         .bind(backup_id)
         .bind(rel_path)
         .bind(fingerprint)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

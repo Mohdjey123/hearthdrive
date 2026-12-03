@@ -19,7 +19,7 @@ impl Database {
         .bind(root.read_only)
         .bind(root.enabled)
         .bind(root.created_at)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -44,7 +44,7 @@ impl Database {
     pub async fn delete_root(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM storage_roots WHERE id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -74,7 +74,7 @@ impl Database {
         .bind(s.started_at)
         .bind(s.completed_at)
         .bind(&s.error)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }

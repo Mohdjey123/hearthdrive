@@ -3,6 +3,8 @@
 //! Relative paths inside a root are '/'-separated with no leading slash; the
 //! empty string means the root itself.
 
+use nexus_common::time::system_time_ms;
+use nexus_common::types::NewEntry;
 use nexus_common::{NexusError, Result};
 use std::path::{Path, PathBuf};
 
@@ -124,6 +126,24 @@ pub fn describe(name: &str, is_dir: bool) -> (Option<String>, Option<String>) {
         .map(|e| e.to_string_lossy().to_lowercase());
     let mime = mime_guess::from_path(name).first_raw().map(str::to_string);
     (extension, mime)
+}
+
+/// What the index keeps about a file or folder.
+pub fn entry(rel: String, meta: &std::fs::Metadata) -> NewEntry {
+    let (parent, name) = split_parent(&rel);
+    let is_dir = meta.is_dir();
+    let (extension, mime_type) = describe(&name, is_dir);
+    NewEntry {
+        relative_path: rel,
+        parent_path: parent,
+        filename: name,
+        is_dir,
+        extension,
+        mime_type,
+        size: if is_dir { 0 } else { meta.len() as i64 },
+        created_at: meta.created().ok().and_then(system_time_ms),
+        modified_at: meta.modified().ok().and_then(system_time_ms),
+    }
 }
 
 /// Converts an absolute path under `base` into a HearthDrive relative path.

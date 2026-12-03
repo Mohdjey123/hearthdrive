@@ -1,10 +1,10 @@
 use crate::Indexer;
 use nexus_common::events::Event;
-use nexus_common::time::{now_ms, system_time_ms};
+use nexus_common::time::now_ms;
 use nexus_common::types::{NewEntry, ScanState, StorageRoot};
 use nexus_common::{Code, NexusError, Result};
+use nexus_database::{Scope, SeenRows};
 use nexus_storage::paths;
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,18 @@ pub struct ScanSummary {
     pub unreadable: u64,
 }
 
+/// How much of a folder to look through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Depth {
+    /// Everything beneath it.
+    All,
+    /// What is directly in it, and everything beneath folders that are new.
+    Direct,
+}
+
+/// What a walk saw, and since when it was looking.
+type Batch = (i64, Vec<NewEntry>);
+
 struct ActiveGuard<'a> {
     set: &'a Mutex<std::collections::HashSet<String>>,
     id: String,
@@ -29,23 +41,6 @@ struct ActiveGuard<'a> {
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         self.set.lock().unwrap().remove(&self.id);
-    }
-}
-
-pub(crate) fn entry_from_meta(rel: String, meta: &Metadata) -> NewEntry {
-    let (parent, name) = paths::split_parent(&rel);
-    let is_dir = meta.is_dir();
-    let (extension, mime_type) = paths::describe(&name, is_dir);
-    NewEntry {
-        relative_path: rel,
-        parent_path: parent,
-        filename: name,
-        is_dir,
-        extension,
-        mime_type,
-        size: if is_dir { 0 } else { meta.len() as i64 },
-        created_at: meta.created().ok().and_then(system_time_ms),
-        modified_at: meta.modified().ok().and_then(system_time_ms),
     }
 }
 
@@ -59,10 +54,15 @@ pub(crate) fn path_of(base: &Path, rel: &str) -> PathBuf {
 
 /// Walks `start` (inside `base`) on a blocking thread, streaming batches of
 /// entries. Never follows symlinks or junctions. Returns unreadable count.
-fn walk(base: &Path, start: &Path, ignored: &[PathBuf], tx: &mpsc::Sender<Vec<NewEntry>>) -> u64 {
+fn walk(base: &Path, start: &Path, depth: Depth, ignored: &[PathBuf], tx: &mpsc::Sender<Batch>) -> u64 {
+    let mut saw_at = now_ms();
     let mut batch = Vec::with_capacity(BATCH_SIZE);
     let mut unreadable = 0;
-    let mut it = WalkDir::new(start).min_depth(1).follow_links(false).into_iter();
+    let mut it = WalkDir::new(start)
+        .min_depth(1)
+        .max_depth(if depth == Depth::All { usize::MAX } else { 1 })
+        .follow_links(false)
+        .into_iter();
     while let Some(next) = it.next() {
         let entry = match next {
             Ok(e) => e,
@@ -91,20 +91,23 @@ fn walk(base: &Path, start: &Path, ignored: &[PathBuf], tx: &mpsc::Sender<Vec<Ne
                 continue;
             }
         };
-        batch.push(entry_from_meta(rel, &meta));
-        if batch.len() >= BATCH_SIZE && tx.blocking_send(std::mem::take(&mut batch)).is_err() {
-            return unreadable;
+        batch.push(paths::entry(rel, &meta));
+        if batch.len() >= BATCH_SIZE {
+            if tx.blocking_send((saw_at, std::mem::take(&mut batch))).is_err() {
+                return unreadable;
+            }
+            saw_at = now_ms();
         }
     }
     if !batch.is_empty() {
-        let _ = tx.blocking_send(batch);
+        let _ = tx.blocking_send((saw_at, batch));
     }
     unreadable
 }
 
 impl Indexer {
-    /// Incremental full scan: upserts everything found, then drops entries
-    /// that were not seen. Metadata only; hashing happens later.
+    /// Incremental full scan: takes in what is new or changed, then drops
+    /// entries that were not seen. Metadata only; hashing happens later.
     pub async fn scan_root(self: &Arc<Self>, root: &StorageRoot) -> Result<ScanSummary> {
         if !self.active_scans.lock().unwrap().insert(root.id.clone()) {
             return Err(Code::ScanRunning.error());
@@ -135,18 +138,20 @@ impl Indexer {
         self.db.set_scan_state(&state).await?;
         self.events.emit(Event::ScanStarted { root_id: root.id.clone() });
 
-        let (tx, mut rx) = mpsc::channel::<Vec<NewEntry>>(4);
+        let (tx, mut rx) = mpsc::channel::<Batch>(4);
         let ignored = self.ignored_now();
         let walk_base = base.clone();
-        let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_base, &ignored, &tx));
+        let under_way = self.db.start_walk(&root.id);
+        let mut seen = SeenRows::default();
+        let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_base, Depth::All, &ignored, &tx));
 
         let mut summary = ScanSummary::default();
         let mut last_progress = Instant::now();
         let mut failure: Option<NexusError> = None;
-        while let Some(batch) = rx.recv().await {
+        while let Some((saw_at, batch)) = rx.recv().await {
             summary.files += batch.len() as u64;
             summary.bytes += batch.iter().map(|e| e.size.max(0) as u64).sum::<u64>();
-            if let Err(e) = self.db.upsert_entries(&root.id, &batch, started).await {
+            if let Err(e) = self.db.take_in(&root.id, &batch, started, saw_at, &under_way, &mut seen).await {
                 failure = Some(e);
                 break;
             }
@@ -177,7 +182,7 @@ impl Indexer {
             return Err(e);
         }
 
-        summary.removed = self.db.remove_stale(&root.id, "", started).await?;
+        summary.removed = self.db.remove_unseen(&root.id, Scope::Root, started, &seen).await?;
         state.status = "idle".into();
         state.files_seen = summary.files as i64;
         state.bytes_seen = summary.bytes as i64;
@@ -199,6 +204,10 @@ impl Indexer {
 
     /// Brings one path (and, for folders, its subtree) up to date.
     pub async fn reindex_path(self: &Arc<Self>, root: &StorageRoot, rel: &str) -> Result<()> {
+        self.reindex(root, rel, Depth::All).await
+    }
+
+    pub(crate) async fn reindex(self: &Arc<Self>, root: &StorageRoot, rel: &str, depth: Depth) -> Result<()> {
         let rel = paths::normalize_relative(rel)?;
         if rel.is_empty() {
             self.spawn_scan(root.clone());
@@ -215,6 +224,9 @@ impl Indexer {
             self.db.delete_subtree(&root.id, &rel).await?;
             return Ok(());
         }
+        // From looking at the disk to writing the index nobody may change
+        // both, or a file being replaced or moved would look gone.
+        let disk = self.db.lock_disk(&root.id).await;
         let now = now_ms();
 
         match tokio::fs::symlink_metadata(&full).await {
@@ -231,19 +243,29 @@ impl Indexer {
                 self.db.delete_subtree(&root.id, &rel).await?;
             }
             Ok(meta) => {
-                let existed = self.db.get_file_by_path(&root.id, &rel).await?.is_some();
-                self.ensure_ancestors(root, &base, &rel, now).await?;
-                self.db.upsert_entries(&root.id, &[entry_from_meta(rel.clone(), &meta)], now).await?;
-                if meta.is_dir() {
-                    let (tx, mut rx) = mpsc::channel::<Vec<NewEntry>>(4);
-                    let ignored = self.ignored_now();
-                    let (walk_base, walk_start) = (base.clone(), full.clone());
-                    let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_start, &ignored, &tx));
-                    while let Some(batch) = rx.recv().await {
-                        self.db.upsert_entries(&root.id, &batch, now).await?;
+                // The folders above it too, when they are not known yet.
+                let mut places: Vec<String> = rel.match_indices('/').map(|(end, _)| rel[..end].to_string()).collect();
+                places.push(rel.clone());
+                let known = self.db.known_paths(&root.id, &places).await?;
+                let was_folder = known.iter().find(|(path, _)| *path == rel).map(|(_, is_dir)| *is_dir);
+                let existed = was_folder.is_some();
+                places.pop();
+                let mut entries = Vec::new();
+                for above in places.into_iter().filter(|p| !known.iter().any(|(path, _)| path == p)) {
+                    if let Ok(meta) = tokio::fs::metadata(path_of(&base, &above)).await {
+                        entries.push(paths::entry(above, &meta));
                     }
-                    walker.await.map_err(NexusError::internal)?;
-                    self.db.remove_stale(&root.id, &rel, now).await?;
+                }
+                entries.push(paths::entry(rel.clone(), &meta));
+                self.db.upsert_entries(&root.id, &entries, now).await?;
+                drop(disk);
+                if meta.is_dir() {
+                    let depth = if was_folder == Some(true) { depth } else { Depth::All };
+                    for folder in self.look_through(root, &base, &rel, depth, now).await? {
+                        if depth == Depth::Direct {
+                            self.look_through(root, &base, &folder, Depth::All, now).await?;
+                        }
+                    }
                 }
                 let root_id = root.id.clone();
                 self.events.emit(if existed {
@@ -256,17 +278,26 @@ impl Indexer {
         Ok(())
     }
 
-    async fn ensure_ancestors(&self, root: &StorageRoot, base: &Path, rel: &str, now: i64) -> Result<()> {
-        let parts: Vec<&str> = rel.split('/').collect();
-        for depth in 1..parts.len() {
-            let ancestor = parts[..depth].join("/");
-            if self.db.get_file_by_path(&root.id, &ancestor).await?.is_some() {
-                continue;
-            }
-            if let Ok(meta) = tokio::fs::metadata(path_of(base, &ancestor)).await {
-                self.db.upsert_entries(&root.id, &[entry_from_meta(ancestor, &meta)], now).await?;
-            }
+    /// Brings what is inside a folder up to date. Returns the folders in it
+    /// that were not known before.
+    async fn look_through(&self, root: &StorageRoot, base: &Path, rel: &str, depth: Depth, started: i64) -> Result<Vec<String>> {
+        let (tx, mut rx) = mpsc::channel::<Batch>(4);
+        let ignored = self.ignored_now();
+        let (walk_base, walk_start) = (base.to_path_buf(), path_of(base, rel));
+        let under_way = self.db.start_walk(&root.id);
+        let mut seen = SeenRows::default();
+        let mut new_folders = Vec::new();
+        let walker = tokio::task::spawn_blocking(move || walk(&walk_base, &walk_start, depth, &ignored, &tx));
+        while let Some((saw_at, batch)) = rx.recv().await {
+            new_folders.extend(self.db.take_in(&root.id, &batch, started, saw_at, &under_way, &mut seen).await?);
         }
-        Ok(())
+        walker.await.map_err(NexusError::internal)?;
+        // The folder itself gone meanwhile (or its drive): that is another
+        // event's business, and nothing was seen here.
+        if path_of(base, rel).is_dir() {
+            let scope = if depth == Depth::All { Scope::Beneath(rel) } else { Scope::Directly(rel) };
+            self.db.remove_unseen(&root.id, scope, started, &seen).await?;
+        }
+        Ok(new_folders)
     }
 }

@@ -29,7 +29,7 @@ struct Connection {
 mod host {
     use super::Connection;
     use nexus_common::Code;
-    use nexus_common::runtime::{RUNTIME_FILE, RuntimeInfo, default_data_dir, installed_data_dir, program_stamp};
+    use nexus_common::runtime::{DEFAULT_PORT, RUNTIME_FILE, RuntimeInfo, default_data_dir, installed_data_dir, program_stamp};
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -110,6 +110,12 @@ mod host {
         false
     }
 
+    /// Whether something (the service, still starting) listens on its port.
+    fn port_is_held() -> bool {
+        let address = SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT));
+        TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+    }
+
     fn connect() -> Result<Connection, String> {
         let data_dir = default_data_dir();
         let to_connection = |info: RuntimeInfo| Connection {
@@ -138,10 +144,15 @@ mod host {
             return Err(Code::OtherCopyRunning.text(&[]));
         }
         spawn_service()?;
-        for _ in 0..60 {
+        // Reading a large database log after a sudden stop can take minutes.
+        // Meanwhile the service already holds its port: wait while it does.
+        for turn in 0..1200 {
             std::thread::sleep(Duration::from_millis(250));
             if let Some(info) = read_live_runtime(&data_dir) {
                 return Ok(to_connection(info));
+            }
+            if turn >= 60 && !port_is_held() {
+                break;
             }
         }
         Err(Code::ServiceSlow.text(&[("path", &data_dir.join("logs").display())]))

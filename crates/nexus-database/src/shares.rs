@@ -84,7 +84,7 @@ impl Database {
         .bind(s.owner_key)
         .bind(s.created_by)
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.get_share(&id).await
     }
@@ -127,7 +127,7 @@ impl Database {
             .bind(owner_token)
             .bind(size)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -137,7 +137,7 @@ impl Database {
             .bind(status)
             .bind(error)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -148,21 +148,21 @@ impl Database {
             .bind(downloaded)
             .bind(expires_at)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
     /// Forgets a link, its key with it.
     pub async fn forget_share(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM shares WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM shares WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
     /// Links that were still uploading when the node stopped.
     pub async fn fail_unfinished_shares(&self) -> Result<u64> {
         let r = sqlx::query("UPDATE shares SET status = 'failed', error = 'Stopped before the upload finished' WHERE status = 'uploading'")
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected())
     }
@@ -174,13 +174,13 @@ impl Database {
             .bind(token_hash)
             .bind(password_hash)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
     pub async fn set_share_local_path(&self, id: &str, path: Option<&str>) -> Result<()> {
-        sqlx::query("UPDATE shares SET local_path = ? WHERE id = ?").bind(path).bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE shares SET local_path = ? WHERE id = ?").bind(path).bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -193,7 +193,7 @@ impl Database {
              WHERE id = ?",
         )
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -209,7 +209,7 @@ impl Database {
     pub async fn expire_shares(&self) -> Result<u64> {
         let r = sqlx::query("UPDATE shares SET status = 'expired', owner_token = NULL WHERE status = 'active' AND expires_at <= ?")
             .bind(now_ms())
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected())
     }

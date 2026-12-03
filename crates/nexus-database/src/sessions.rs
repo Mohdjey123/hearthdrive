@@ -29,7 +29,7 @@ impl Database {
         .bind(expires_at)
         .bind(method)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(())
     }
@@ -48,7 +48,7 @@ impl Database {
         .await?;
         let Some((id, username, role, created_at, allowed_roots, last_used)) = row else { return Ok(None) };
         if last_used.is_none_or(|t| now - t > 5 * 60 * 1000) {
-            sqlx::query("UPDATE sessions SET last_used_at = ? WHERE token_hash = ?").bind(now).bind(token_hash).execute(&self.pool).await?;
+            sqlx::query("UPDATE sessions SET last_used_at = ? WHERE token_hash = ?").bind(now).bind(token_hash).execute(&self.writer).await?;
         }
         Ok(Some(User { id, username, role, created_at, allowed_roots }))
     }
@@ -56,7 +56,7 @@ impl Database {
     pub async fn delete_session(&self, token_hash: &str) -> Result<()> {
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
             .bind(token_hash)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -64,7 +64,7 @@ impl Database {
     pub async fn purge_expired_sessions(&self) -> Result<u64> {
         let r = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
             .bind(now_ms())
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(r.rows_affected())
     }

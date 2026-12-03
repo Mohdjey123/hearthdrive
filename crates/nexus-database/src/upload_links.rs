@@ -57,7 +57,7 @@ impl Database {
         .bind(now_ms())
         .bind(l.expires_at)
         .bind(l.max_bytes)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         self.get_upload_link(l.id).await
     }
@@ -79,7 +79,7 @@ impl Database {
     }
 
     pub async fn delete_upload_link(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM upload_links WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM upload_links WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 
@@ -93,7 +93,7 @@ impl Database {
         .bind(bytes)
         .bind(now_ms())
         .bind(id)
-        .execute(&self.pool)
+        .execute(&self.writer)
         .await?;
         Ok(done.rows_affected() == 1)
     }
@@ -103,13 +103,13 @@ impl Database {
         sqlx::query("UPDATE upload_links SET received_bytes = MAX(0, received_bytes - ?) WHERE id = ?")
             .bind(bytes)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
 
     pub async fn upload_link_received(&self, id: &str) -> Result<()> {
-        sqlx::query("UPDATE upload_links SET received_files = received_files + 1 WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE upload_links SET received_files = received_files + 1 WHERE id = ?").bind(id).execute(&self.writer).await?;
         Ok(())
     }
 }

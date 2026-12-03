@@ -11,6 +11,7 @@ mod pairing;
 mod files;
 mod groups;
 mod health;
+mod disk;
 mod docs;
 mod media;
 mod roots;
@@ -27,10 +28,11 @@ mod upload_links;
 mod users;
 
 pub use api_tokens::ApiToken;
+pub use disk::{SeenRows, Walk};
 pub use backup::{Backup, NewBackup};
 pub use devices::NewPeer;
 pub use pairing::NewPairingRequest;
-pub use files::{RootStats, SearchFilter, SortField, UnhashedFile};
+pub use files::{RootStats, Scope, SearchFilter, SortField, UnhashedFile, Visible};
 pub use groups::Group;
 pub use health::{DamagedFile, HashedFile, RootCheck};
 pub use docs::{Count, DOCUMENT_EXTENSIONS, DOCUMENT_TAGS, DocEdit, DocFilter, DocMeta, DocRow, DocState, FileTag, TagCount};
@@ -44,6 +46,7 @@ pub use snapshots::{NewSnapshotSet, Schedule, Snapshot, SnapshotFile, SnapshotSe
 pub use sync::{FileVersion, Fingerprints, HeldFile, NewSyncPair, StateChange, SyncPair, SyncState, UploadSession};
 
 use nexus_common::Result;
+use sqlx::ConnectOptions;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -59,10 +62,18 @@ type StatsCache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<Stri
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+    /// One connection for changes. SQLite lets one write at a time anyway:
+    /// here they wait for their turn in order, not by asking again and again,
+    /// and not behind everyone who is only reading.
+    writer: SqlitePool,
     /// Totals per storage root. Counting millions of rows takes seconds, so
     /// results are reused for a while (longer the slower the count was).
     stats_cache: StatsCache,
+    disks: disk::Disks,
 }
+
+/// The log is worth shrinking from here on, and looked at more often.
+const LARGE_LOG: u64 = 256 * 1024 * 1024;
 
 impl Database {
     /// Opens (creating if needed) the node database and applies migrations.
@@ -78,11 +89,21 @@ impl Database {
             // 64 MB. The periodic checkpoint cannot shrink it while long reads
             // run, so on a big index it otherwise stays gigabytes large.
             .pragma("journal_size_limit", "67108864");
+        let log = std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+        if log > LARGE_LOG {
+            tracing::warn!(megabytes = log / 1024 / 1024, "the database has a large write-ahead log; opening it can take minutes");
+        }
+        // The first connection after a sudden stop reads the whole write-ahead
+        // log, which can be gigabytes. The pool gives up after 30 seconds, so
+        // this one is opened without it, and kept until the pool has its own.
+        let first = options.clone().connect().await?;
+        let writer = SqlitePoolOptions::new().max_connections(1).connect_with(options.clone()).await?;
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
             .connect_with(options)
             .await?;
-        Self::init(pool).await
+        drop(first);
+        Self::init(pool, writer).await
     }
 
     /// An isolated in-memory database, used by tests.
@@ -94,12 +115,12 @@ impl Database {
             .max_lifetime(None)
             .connect_with(options)
             .await?;
-        Self::init(pool).await
+        Self::init(pool.clone(), pool).await
     }
 
-    async fn init(pool: SqlitePool) -> Result<Self> {
+    async fn init(pool: SqlitePool, writer: SqlitePool) -> Result<Self> {
         MIGRATOR.run(&pool).await?;
-        Ok(Self { pool, stats_cache: Default::default() })
+        Ok(Self { pool, writer, stats_cache: Default::default(), disks: Default::default() })
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -107,14 +128,36 @@ impl Database {
     }
 
     pub async fn close(&self) {
+        self.writer.close().await;
         self.pool.close().await;
+    }
+
+    /// Begins a transaction that will write. Taking the write lock at once is
+    /// what makes it wait for its turn: one that reads first and writes later
+    /// is refused instead ("database is locked") when another wrote meanwhile.
+    pub(crate) async fn begin_write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(self.writer.begin_with("BEGIN IMMEDIATE").await?)
     }
 
     /// Moves the write-ahead log back into the database file and shrinks it.
     /// Without this the log can grow without bound while readers are busy.
-    pub async fn checkpoint(&self) -> Result<()> {
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&self.pool).await?;
-        Ok(())
+    /// Returns whether a large part is still to be moved.
+    pub async fn checkpoint(&self) -> Result<bool> {
+        // Waits for nobody, and nobody waits for it.
+        let (_, log, moved): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(&self.pool).await?;
+        let page: i64 = sqlx::query_scalar("PRAGMA page_size").fetch_one(&self.pool).await?;
+        let large = |pages: i64| pages.saturating_mul(page) as u64 > LARGE_LOG;
+        if large(log - moved) {
+            return Ok(true);
+        }
+        // Cutting it waits for readers and holds up writers meanwhile: only
+        // when the rest is small, and not for long.
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("PRAGMA busy_timeout = 1000").execute(&mut *conn).await?;
+        let cut = sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&mut *conn).await;
+        sqlx::query("PRAGMA busy_timeout = 15000").execute(&mut *conn).await?;
+        let (busy, log, _) = cut?;
+        Ok(busy != 0 && large(log))
     }
 }
 
