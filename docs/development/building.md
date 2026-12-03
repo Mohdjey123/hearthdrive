@@ -51,7 +51,7 @@ Tests:
 cargo test
 ```
 
-Service options: `--data-dir`, `--port`, `--ui-dir` (or `NEXUS_DATA_DIR`, `NEXUS_PORT`, `NEXUS_UI_DIR`). Data defaults to `%LOCALAPPDATA%\HearthDrive` (`%LOCALAPPDATA%\NEXUS Cloud` on a computer that ran NEXUS Cloud before the rename, which keeps using it). It holds the database, logs, `runtime.json` and the encrypted device key (`identity.key`), never your files.
+Service options: `--data-dir`, `--port`, `--ui-dir` (or `NEXUS_DATA_DIR`, `NEXUS_PORT`, `NEXUS_UI_DIR`). Data defaults to `%LOCALAPPDATA%\HearthDrive`. It holds the database, logs, `runtime.json` and the encrypted device key (`identity.key`), never your files.
 
 Networking options:
 

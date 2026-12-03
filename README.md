@@ -91,8 +91,6 @@ The installer, the Android build and the service's options are in [building.md](
 
 Everything listed above works today on Windows and Android. The main thing left is a store-signed Android build.
 
-HearthDrive was called NEXUS Cloud up to 0.1.5. Updating from it keeps your devices, pairings and settings.
-
 ## License
 
 [Apache 2.0](LICENSE). Use it, change it and share it, commercially too, as long as you keep the license and [NOTICE](NOTICE). The license doesn't cover the HearthDrive name or logo, so forks are welcome under another name. Versions up to 0.1.7 were under FSL-1.1-ALv2.
