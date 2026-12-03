@@ -45,7 +45,7 @@ netdev = "0.46"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 kamadak-exif = "0.6"
 lofty = "0.22"
-pdf-extract = "0.9"
+pdf-extract = "0.12"
 tower = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import { IconButton, Spinner } from './ui'
 
-type PdfDoc = { numPages: number; getPage: (n: number) => Promise<PdfPage>; destroy: () => Promise<void> }
+type PdfDoc = { numPages: number; getPage: (n: number) => Promise<PdfPage> }
 type PdfPage = {
   getViewport: (o: { scale: number }) => { width: number; height: number }
   render: (o: { canvasContext: CanvasRenderingContext2D; viewport: unknown; canvas: HTMLCanvasElement }) => { promise: Promise<void>; cancel: () => void }
@@ -77,20 +77,22 @@ export function PdfViewer({ url }: { url: string }) {
 
   useEffect(() => {
     let live = true
-    let loaded: PdfDoc | null = null
+    let task: { destroy: () => Promise<void> } | null = null
     setDoc(null)
     setError(null)
     pdfjs()
-      .then((lib) => lib.getDocument({ url }).promise)
-      .then((d) => {
-        loaded = d as unknown as PdfDoc
-        if (live) setDoc(loaded)
-        else void loaded.destroy()
+      .then((lib) => {
+        if (!live) return
+        const loading = lib.getDocument({ url })
+        task = loading
+        return loading.promise.then((d) => {
+          if (live) setDoc(d as unknown as PdfDoc)
+        })
       })
       .catch((e) => live && setError(e?.message ?? 'This PDF could not be opened'))
     return () => {
       live = false
-      void loaded?.destroy()
+      void task?.destroy()
     }
   }, [url])
 

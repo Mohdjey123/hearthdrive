@@ -11,9 +11,11 @@ use crate::winrt;
 use nexus_common::kinds;
 use nexus_common::time::now_ms;
 use nexus_common::types::FileEntry;
-use std::io::Read;
-use std::path::Path;
-use std::time::Duration;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const BATCH: i64 = 50;
 /// The most text kept per document.
@@ -115,12 +117,71 @@ fn office_text(path: &Path, ext: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The argument that makes `nexus-service` read one PDF and exit.
+pub const READ_PDF_ARG: &str = "--read-pdf";
+const PDF_TIMEOUT: Duration = Duration::from_secs(60);
+static PDF_READER: OnceLock<PathBuf> = OnceLock::new();
+
+/// The program that reads PDFs: `nexus-service` itself. Without one (phones,
+/// which keep no files) they are not read.
+pub fn set_pdf_reader(program: PathBuf) {
+    let _ = PDF_READER.set(program);
+}
+
 fn pdf_text(path: &Path) -> Result<String, String> {
-    let path = path.to_path_buf();
-    // The PDF reader can panic on damaged files; that must not take the
-    // worker down.
-    std::panic::catch_unwind(move || pdf_extract::extract_text(&path).map_err(|e| e.to_string()))
-        .unwrap_or_else(|_| Err("The PDF could not be read".into()))
+    let reader = PDF_READER.get().ok_or("PDFs are not read on this device")?;
+    read_pdf_with(reader, path, PDF_TIMEOUT)
+}
+
+/// Reads a PDF in a process of its own. A bad one can overflow the reader's
+/// stack or keep it busy forever; neither can be caught, and both would take
+/// the service down with it, again after every start.
+pub fn read_pdf_with(reader: &Path, path: &Path, timeout: Duration) -> Result<String, String> {
+    let mut cmd = Command::new(reader);
+    // Its input stays open as long as this process lives: see `read_pdf`.
+    cmd.arg(READ_PDF_ARG).arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // No console window.
+    let mut child = cmd.spawn().map_err(|e| format!("The PDF reader did not start: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("The PDF reader has no output")?;
+    let output = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        stdout.read_to_end(&mut text).map(|_| text)
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let text = output.join().ok().and_then(|t| t.ok()).unwrap_or_default();
+    match status {
+        Some(s) if s.success() => Ok(String::from_utf8_lossy(&text).into_owned()),
+        Some(_) => Err("The PDF could not be read".into()),
+        None => Err("Reading the PDF took too long".into()),
+    }
+}
+
+/// What `nexus-service --read-pdf <file>` does: prints the file's text.
+/// Returns whether that worked.
+pub fn read_pdf(path: &Path) -> bool {
+    // Ends with the service, so that it never keeps the program file in use
+    // while an update replaces it.
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(1);
+    });
+    std::panic::set_hook(Box::new(|_| {}));
+    match std::panic::catch_unwind(|| pdf_extract::extract_text(path)) {
+        Ok(Ok(text)) => std::io::stdout().write_all(clip(text).as_bytes()).is_ok(),
+        _ => false,
+    }
 }
 
 /// Reads a document's text. Returns how it was read and the text.

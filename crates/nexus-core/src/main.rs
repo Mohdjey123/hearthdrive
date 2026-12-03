@@ -10,6 +10,15 @@
 use nexus_core::{Config, init_logging, run};
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == nexus_api::documents::READ_PDF_ARG) {
+        let read = args.next().is_some_and(|path| nexus_api::documents::read_pdf(path.as_ref()));
+        std::process::exit(if read { 0 } else { 1 });
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        nexus_api::documents::set_pdf_reader(exe);
+    }
+
     let config = Config::from_env_and_args()?;
     let _guard = init_logging(&config.data_dir)?;
 
