@@ -9,7 +9,7 @@
 ![Rust](https://img.shields.io/badge/backend-Rust%20%2B%20Axum-orange)
 ![Tauri 2](https://img.shields.io/badge/app-Tauri%202%20%2B%20React-24c8db)
 
-**[Website](https://mohdjey123.github.io/hearthdrive/)** · **[Download](../../releases/latest)** · [Release notes](docs/releases)
+**[Website](https://mohdjey123.github.io/hearthdrive/)** · **[Download](../../releases/latest)** · [Microsoft Store](https://apps.microsoft.com/detail/9n38f05grtpd) · [Release notes](docs/releases)
 
 </div>
 
@@ -59,7 +59,7 @@ The [user guide](docs/guide.md) covers each of these properly.
 
 ## Getting started
 
-Download the Windows installer (`.exe`) or the Android app (`.apk`) from the [latest release](../../releases/latest). The installer isn't code-signed yet, so SmartScreen will warn you the first time.
+Download the Windows installer (`.exe`) or the Android app (`.apk`) from the [latest release](../../releases/latest). The installer isn't code-signed yet, so SmartScreen will warn you the first time. On Windows you can also get HearthDrive from the [Microsoft Store](https://apps.microsoft.com/detail/9n38f05grtpd), which installs without the warning; new versions can reach it a few days later.
 
 1. On your first computer, open **Devices** → **Add device**.
 2. On the next one, choose **Join a cloud** and paste the link. On a phone, scan the QR code.

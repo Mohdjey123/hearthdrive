@@ -230,6 +230,8 @@ p { margin: 0; }
   font: 15px/1.4 var(--mono); color: var(--stone);
   overflow-wrap: anywhere;
 }
+.files .actions { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.files .actions .quiet { font-size: 16px; padding-block: 10px 0; }
 .after { margin-top: 24px; max-width: 760px; color: var(--ink-soft); font-size: 16px; }
 
 /* Footer */
@@ -262,6 +264,7 @@ p { margin: 0; }
   .shot-phone { width: 34%; right: 2%; border-width: 5px; border-radius: 18px; }
   .files li { grid-template-columns: 1fr; }
   .files .button { justify-self: start; }
+  .files .actions { align-items: flex-start; }
 }
 
 @media (prefers-reduced-motion: reduce) {
