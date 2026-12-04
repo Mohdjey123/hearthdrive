@@ -78,6 +78,7 @@ pub async fn list(State(s): State<SharedState>, user: AuthUser, Query(q): Query<
         tag: q.tag.filter(|t| !t.is_empty()),
         year: q.year.filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit())),
         sender: q.sender.filter(|t| !t.is_empty()),
+        visible: user.visible(),
     };
     let limit = q.limit.unwrap_or(100).clamp(1, MAX_PAGE);
     let rows = s.db.documents(&filter, q.offset.unwrap_or(0).max(0), limit).await?;

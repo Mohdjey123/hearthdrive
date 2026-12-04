@@ -12,7 +12,9 @@ use nexus_common::time::now_ms;
 use nexus_common::types::FileEntry;
 use nexus_database::MediaInfo;
 use std::io::{BufReader, Cursor};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 /// Preview sizes the API serves (longest side, pixels).
@@ -235,17 +237,47 @@ pub fn forget_previews(data_dir: &Path, file_id: &str) {
     }
 }
 
+/// Holds a file's previews while they are made: the background reader and a
+/// request for a preview would otherwise decode the photo twice and remove
+/// or overwrite what the other has just written.
+struct PreviewLock(Arc<Mutex<()>>);
+
+fn preview_lock(file_id: &str) -> PreviewLock {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(held) = locks.get(file_id).and_then(Weak::upgrade) {
+        return PreviewLock(held);
+    }
+    if locks.len() > 256 {
+        locks.retain(|_, w| w.strong_count() > 0);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(file_id.to_string(), Arc::downgrade(&lock));
+    PreviewLock(lock)
+}
+
+impl PreviewLock {
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Makes the previews of a photo. Returns the hash and the decoded size.
+/// The caller holds the file's [`preview_lock`].
 fn make_previews(data_dir: &Path, file: &FileEntry, path: &Path, ext: &str, exif: Option<&Exif>) -> Result<(String, u32, u32), String> {
     let img = decode(path, ext, exif)?;
     let (w, h) = (img.width(), img.height());
     let hash = dhash(&img);
     let dir = preview_path(data_dir, file, 0).parent().map(Path::to_path_buf).unwrap_or_default();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Previews of an older version of the file go.
+    // Previews of an older version of the file go; this version's stay until
+    // they are replaced, as a request may be sending one right now.
+    let ours = format!("{}-", file.id);
+    let current = format!("{}-{}-", file.id, file.modified_at.unwrap_or(0));
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&format!("{}-", file.id)) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&ours) && !name.starts_with(&current) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -253,9 +285,28 @@ fn make_previews(data_dir: &Path, file: &FileEntry, path: &Path, ext: &str, exif
     for &size in SIZES {
         let scaled = if w.max(h) > size { img.thumbnail(size, size) } else { img.clone() };
         let bytes = jpeg_bytes(&scaled, if size <= 256 { 78 } else { 85 })?;
-        std::fs::write(preview_path(data_dir, file, size), bytes).map_err(|e| e.to_string())?;
+        write_whole(&preview_path(data_dir, file, size), &bytes)?;
     }
     Ok((hash, w, h))
+}
+
+/// Writes a file so that it is never seen half written: next to it first,
+/// then moved into place. If the old one cannot be replaced because it is
+/// being sent, it is the same picture and stays.
+fn write_whole(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let part = target.with_extension("part");
+    std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+    match std::fs::rename(&part, target) {
+        Ok(()) => Ok(()),
+        Err(_) if target.exists() => {
+            let _ = std::fs::remove_file(&part);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e.to_string())
+        }
+    }
 }
 
 /// A photo's preview of `size` (one of [`SIZES`]), made now if missing.
@@ -264,6 +315,11 @@ pub fn preview(data_dir: &Path, file: &FileEntry, path: &Path, size: u32) -> Res
     let target = preview_path(data_dir, file, size);
     if target.exists() {
         return Ok(target);
+    }
+    let lock = preview_lock(&file.id);
+    let _held = lock.hold();
+    if target.exists() {
+        return Ok(target); // made while this one waited
     }
     let ext = file.extension.as_deref().unwrap_or_default().to_ascii_lowercase();
     if ext == "pdf" {
@@ -397,7 +453,12 @@ pub fn read_file(data_dir: &Path, file: &FileEntry, path: &Path) -> MediaInfo {
                 m.longitude = Some(lon);
             }
         }
-        match make_previews(data_dir, file, path, &ext, exif.as_ref()) {
+        let lock = preview_lock(&file.id);
+        let made = {
+            let _held = lock.hold();
+            make_previews(data_dir, file, path, &ext, exif.as_ref())
+        };
+        match made {
             Ok((hash, w, h)) => {
                 m.phash = Some(hash);
                 m.width = Some(w as i64);
@@ -580,5 +641,61 @@ mod tests {
         assert!(info.phash.is_some(), "{:?}", info.error);
         let small = image::open(preview_path(dir.path(), &file, 256)).unwrap();
         assert_eq!(small.width(), 256);
+    }
+
+    #[test]
+    fn previews_made_at_the_same_time_are_all_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.png");
+        image::RgbImage::from_pixel(1600, 1200, image::Rgb([20, 120, 200])).save(&path).unwrap();
+        let file = FileEntry {
+            id: "racing".into(),
+            root_id: "r".into(),
+            relative_path: "p.png".into(),
+            parent_path: String::new(),
+            filename: "p.png".into(),
+            is_dir: false,
+            extension: Some("png".into()),
+            mime_type: None,
+            size: 1,
+            created_at: None,
+            modified_at: Some(7),
+            content_hash: None,
+            indexed_at: 0,
+            availability: nexus_common::types::Availability::Online,
+        };
+        // An older version's preview, which should go.
+        let old = FileEntry { modified_at: Some(6), ..file.clone() };
+        std::fs::create_dir_all(preview_path(dir.path(), &old, 256).parent().unwrap()).unwrap();
+        std::fs::write(preview_path(dir.path(), &old, 256), b"old").unwrap();
+        for round in 0..5 {
+            for size in SIZES {
+                let _ = std::fs::remove_file(preview_path(dir.path(), &file, *size));
+            }
+            std::thread::scope(|scope| {
+                let reader = scope.spawn(|| read_file(dir.path(), &file, &path));
+                let asks: Vec<_> = (0..8)
+                    .map(|i| {
+                        let (file, path, data) = (&file, &path, dir.path());
+                        scope.spawn(move || {
+                            let p = preview(data, file, path, if i % 2 == 0 { 256 } else { 1024 }).unwrap();
+                            // What a request is given must be there, and whole.
+                            image::open(&p).unwrap_or_else(|e| panic!("round {round}: {e}"));
+                        })
+                    })
+                    .collect();
+                for a in asks {
+                    a.join().unwrap();
+                }
+                assert!(reader.join().unwrap().phash.is_some());
+            });
+        }
+        assert!(!preview_path(dir.path(), &old, 256).exists());
+        let left: Vec<_> = std::fs::read_dir(preview_path(dir.path(), &file, 256).parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), SIZES.len(), "{left:?}");
     }
 }

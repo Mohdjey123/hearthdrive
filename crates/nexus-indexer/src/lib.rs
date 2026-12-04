@@ -29,6 +29,8 @@ pub struct Indexer {
     /// again, and reading its files would download them).
     ignored: RwLock<Vec<PathBuf>>,
     active_scans: Mutex<HashSet<String>>,
+    /// Storage locations to look through again once the running scan ends.
+    scan_again: Mutex<HashSet<String>>,
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
     online: Mutex<HashMap<String, bool>>,
     watch_tx: mpsc::UnboundedSender<watch::WatchMsg>,
@@ -44,6 +46,7 @@ impl Indexer {
             events,
             ignored,
             active_scans: Mutex::new(HashSet::new()),
+            scan_again: Mutex::new(HashSet::new()),
             watchers: Mutex::new(HashMap::new()),
             online: Mutex::new(HashMap::new()),
             watch_tx,
@@ -80,9 +83,22 @@ impl Indexer {
         self.active_scans.lock().unwrap().contains(root_id)
     }
 
+    /// Looks through a storage location in the background. If it is being
+    /// looked through already, that scan may be past what has changed since,
+    /// so it is looked through once more afterwards (once, however often this
+    /// is asked meanwhile).
     pub fn spawn_scan(self: &Arc<Self>, root: StorageRoot) {
         let this = self.clone();
         tokio::spawn(async move {
+            while this.is_scanning(&root.id) {
+                if !this.scan_again.lock().unwrap().insert(root.id.clone()) {
+                    return; // another is waiting already
+                }
+                while this.is_scanning(&root.id) {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                this.scan_again.lock().unwrap().remove(&root.id);
+            }
             if let Err(e) = this.scan_root(&root).await {
                 tracing::debug!(root = %root.name, error = %e, "scan not completed");
             }

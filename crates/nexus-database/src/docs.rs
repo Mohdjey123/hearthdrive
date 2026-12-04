@@ -88,6 +88,8 @@ pub struct DocFilter {
     /// `YYYY`.
     pub year: Option<String>,
     pub sender: Option<String>,
+    /// Only what this person may see (`None`: everything).
+    pub visible: Option<crate::Visible>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -131,6 +133,9 @@ impl Database {
                 }
                 sep.push_unseparated(")");
             }
+        }
+        if let Some(visible) = &f.visible {
+            visible.push_for(&mut q, "f.");
         }
         if let Some(text) = f.query.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             let like = format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
@@ -490,5 +495,62 @@ mod tests {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text WHERE file_id = 'a'").await, 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text_rows").await, 1);
         assert!(db.doc_snippet("b", "holiday").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn documents_and_their_counts_are_only_what_may_be_seen() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO storage_roots (id, device_id, name, absolute_path, root_type, created_at) \
+             VALUES ('r', 'd', 'Root', 'C:/root', 'existing', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // Shared is theirs to read, Shared/Drop only takes new files, and
+        // Shared/Drop/Open is theirs to read again.
+        for (id, path, sender) in [
+            ("a", "Shared/a.pdf", "Bank"),
+            ("b", "Shared/Drop/b.pdf", "Doctor"),
+            ("c", "Shared/Drop/Open/c.pdf", "School"),
+            ("d", "Other/d.pdf", "Lawyer"),
+            ("e", "shared/e.pdf", "Bank"),
+        ] {
+            let (parent, name) = path.rsplit_once('/').unwrap();
+            sqlx::query(
+                "INSERT INTO files (id, root_id, relative_path, parent_path, filename, extension, modified_at, indexed_at) \
+                 VALUES (?, 'r', ?, ?, ?, 'pdf', 1, 0)",
+            )
+            .bind(id)
+            .bind(path)
+            .bind(parent)
+            .bind(name)
+            .execute(db.pool())
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO doc_meta (file_id, root_id, found_sender) VALUES (?, 'r', ?)")
+                .bind(id)
+                .bind(sender)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        let visible = crate::Visible {
+            roots: vec![],
+            folders: vec![("r".into(), "Shared".into()), ("r".into(), "Shared/Drop/Open".into())],
+            closed: vec![("r".into(), "Shared/Drop".into())],
+        };
+        let f = super::DocFilter { visible: Some(visible), ..Default::default() };
+        let mut ids: Vec<_> = db.documents(&f, 0, 50).await.unwrap().into_iter().map(|d| d.file.id).collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "c", "e"]);
+        let (years, senders, _) = db.document_counts(&f).await.unwrap();
+        assert_eq!(years.iter().map(|y| y.count).sum::<i64>(), 3);
+        let senders: Vec<_> = senders.iter().map(|c| (c.value.as_str(), c.count)).collect();
+        assert_eq!(senders, [("Bank", 2), ("School", 1)]);
+        // Everyone else sees all five.
+        let (years, ..) = db.document_counts(&super::DocFilter::default()).await.unwrap();
+        assert_eq!(years.iter().map(|y| y.count).sum::<i64>(), 5);
     }
 }

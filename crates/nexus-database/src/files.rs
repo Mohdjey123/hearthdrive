@@ -102,27 +102,52 @@ pub struct SearchFilter {
 pub struct Visible {
     pub roots: Vec<String>,
     pub folders: Vec<(String, String)>,
+    /// Folders shared with them that only take new files. What is in one
+    /// stays hidden even inside a folder they may read.
+    pub closed: Vec<(String, String)>,
 }
 
 impl Visible {
     /// Adds it as a condition. Done here and not on the result, which would
     /// be cut to the limit first and could end up empty.
     fn push(&self, q: &mut QueryBuilder<Sqlite>) {
+        self.push_for(q, "");
+    }
+
+    /// The same, for a query where the files table is `table` (`"f."`).
+    pub(crate) fn push_for(&self, q: &mut QueryBuilder<Sqlite>, table: &str) {
         q.push(" AND (0");
         for root in &self.roots {
-            q.push(" OR root_id = ").push_bind(root.clone());
+            q.push(format!(" OR {table}root_id = ")).push_bind(root.clone());
         }
         for (root, path) in &self.folders {
-            q.push(" OR (root_id = ").push_bind(root.clone());
+            q.push(format!(" OR ({table}root_id = ")).push_bind(root.clone());
             if !path.is_empty() {
-                let (from, to) = subtree_range(path);
-                q.push(" AND (relative_path = ").push_bind(path.clone());
-                q.push(" OR (relative_path >= ").push_bind(from).push(" AND relative_path < ").push_bind(to).push("))");
+                push_in_folder(q, table, path);
+            }
+            // A drop folder inside this one; one inside that is its own entry.
+            for (_, inner) in self.closed.iter().filter(|(r, inner)| r == root && strictly_inside(inner, path)) {
+                q.push(" AND NOT (1");
+                push_in_folder(q, table, inner);
+                q.push(")");
             }
             q.push(")");
         }
         q.push(")");
     }
+}
+
+/// ` AND` the path is `folder` or beneath it.
+fn push_in_folder(q: &mut QueryBuilder<Sqlite>, table: &str, folder: &str) {
+    let (from, to) = subtree_range(folder);
+    q.push(format!(" AND ({table}relative_path = ")).push_bind(folder.to_string());
+    q.push(format!(" OR ({table}relative_path >= ")).push_bind(from).push(format!(" AND {table}relative_path < ")).push_bind(to).push("))");
+}
+
+/// Whether `inner` is beneath `outer` (not the same folder), case ignored.
+fn strictly_inside(inner: &str, outer: &str) -> bool {
+    let (inner, outer) = (inner.to_lowercase(), outer.to_lowercase());
+    !inner.is_empty() && (outer.is_empty() || inner.strip_prefix(&outer).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// A search for a path (`Photos/2024`, `Main\Documents\inv`,
@@ -884,7 +909,7 @@ mod index_tests {
         let mut all: Vec<_> = (0..50).map(|i| entry(&format!("others/note {i}"), false, 1000 + i)).collect();
         all.extend([entry("mine", true, 0), entry("mine/note", false, 1), entry("mine too/note", false, 1)]);
         db.upsert_entries("r", &all, 10).await.unwrap();
-        let visible = Visible { roots: vec![], folders: vec![("r".into(), "Mine".into())] };
+        let visible = Visible { folders: vec![("r".into(), "Mine".into())], ..Default::default() };
         let f = SearchFilter { query: "note".into(), visible: Some(visible.clone()), ..Default::default() };
         let found = db.search(&f, 0, 5).await.unwrap();
         assert_eq!(found.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(), ["mine/note"]);
