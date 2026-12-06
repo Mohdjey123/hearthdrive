@@ -128,8 +128,9 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
       {error ? (
         <ErrorNote>{error.message}</ErrorNote>
       ) : links!.length === 0 ? (
-        showName ? (
-          <p className="px-1 text-[12.5px] text-subtle">No links.</p>
+        showName || !isMobile() ? (
+          // Among the other sections (computers), a line like theirs; on a phone Links is the whole page.
+          <p className="px-1 text-[12.5px] text-subtle">{showName ? 'No links.' : 'No links yet.'}</p>
         ) : (
           <EmptyState icon={<Link2 className="size-8" />} title="No links yet" />
         )
@@ -387,7 +388,7 @@ export function Shares() {
       ) : (
         <div className="space-y-6">
           {sources.map((s) => <SourceLinks key={s.id} source={s} showName={sources.length > 1} />)}
-          <p className="text-[12px] text-subtle">
+          <p className="px-1 text-[12px] text-subtle">
             To make a link, select a file or folder in Files and choose Share. A link from a computer uploads nothing: the
             computer sends the file itself, through an encrypted connection, while it is on. Links made with Send are encrypted
             on the computer first; the key is part of the link and never reaches the service.

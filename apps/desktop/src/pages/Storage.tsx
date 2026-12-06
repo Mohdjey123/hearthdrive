@@ -116,7 +116,7 @@ export function Storage({ route }: { route: Route }) {
               const Icon = r.root_type === 'external' ? Usb : HardDrive
               return (
                 <li key={r.id} className="grid grid-cols-1 gap-3 px-4 py-4 md:grid-cols-[1fr_auto] md:gap-4 md:px-5">
-                  <div className="min-w-0">
+                  <div className="@container min-w-0">
                     <div className="flex items-center gap-2">
                       <Icon className="size-4 text-muted" />
                       <span className="text-[14px] font-medium">{r.name}</span>
@@ -125,7 +125,7 @@ export function Storage({ route }: { route: Route }) {
                       {!r.online && <Badge tone="warn">Offline</Badge>}
                     </div>
                     <div className="mt-0.5 truncate pl-6 font-mono text-[12px] text-subtle">{r.absolute_path}</div>
-                    <div className="mt-3 grid grid-cols-2 gap-4 pl-6 text-[12px] md:grid-cols-4">
+                    <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 pl-6 text-[12px] @xl:grid-cols-4">
                       <div>
                         <div className="text-subtle">Indexed</div>
                         <div className="mt-0.5 tabular">{formatBytes(r.stats.bytes)}</div>
@@ -142,8 +142,9 @@ export function Storage({ route }: { route: Route }) {
                       </div>
                       <div>
                         <div className="text-subtle">Status</div>
-                        <div className="mt-0.5 flex items-center gap-1.5">
-                          <StatusDot tone={rootTone(r)} /> {rootStatusText(r)}
+                        <div className="mt-0.5 flex items-start gap-1.5">
+                          <span className="flex h-[1lh] items-center"><StatusDot tone={rootTone(r)} /></span>
+                          <span>{rootStatusText(r)}</span>
                         </div>
                       </div>
                     </div>

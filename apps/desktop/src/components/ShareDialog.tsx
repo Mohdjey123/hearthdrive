@@ -260,7 +260,7 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
             hint={provider === 'pc' ? 'People need it to download. Only a scrambled form of it is kept.' : 'People need it to download. It is never stored on this device.'}
           >
             <div className="relative">
-              <Lock className="pointer-events-none absolute top-2 left-2.5 size-4 text-subtle" />
+              <Lock className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-subtle" />
               <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="pl-8" />
             </div>
           </Field>

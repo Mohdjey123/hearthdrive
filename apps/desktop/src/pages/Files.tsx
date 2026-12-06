@@ -799,21 +799,21 @@ export function Files({ route }: { route: Route }) {
           ))}
         </div>
         <div className="relative w-full md:ml-auto md:w-72">
-          <Search className="pointer-events-none absolute top-2 left-2.5 size-4 text-subtle" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-subtle" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={device ? `Search ${device.name}` : 'Search all storage'}
             title="Search names and text, or a path with a slash: Photos/2024, or Photos/*/beach*.jpg"
-            className="pl-8"
+            className={cx('pl-8', query ? 'pr-16' : 'pr-9')}
           />
           {query && (
-            <button className="absolute top-2 right-8 text-subtle hover:text-fg" onClick={() => setQuery('')} aria-label="Clear search">
+            <button className="absolute inset-y-0 right-8 flex w-8 items-center justify-center text-subtle hover:text-fg" onClick={() => setQuery('')} aria-label="Clear search">
               <X className="size-4" />
             </button>
           )}
           <button
-            className={cx('absolute top-2 right-2', filtering || filtered ? 'text-accent' : 'text-subtle hover:text-fg')}
+            className={cx('absolute inset-y-0 right-0 flex w-9 items-center justify-center', filtering || filtered ? 'text-accent' : 'text-subtle hover:text-fg')}
             onClick={() => setFiltering((v) => !v)}
             aria-label="Filters"
             title="Filter by type, date and availability"
@@ -1120,7 +1120,7 @@ export function Files({ route }: { route: Route }) {
             {device.latency_ms != null && <span className="text-subtle">· {device.latency_ms} ms</span>}
           </span>
         )}
-        <span>{results ? `${results.length} results` : `${listing.total.toLocaleString()} items`}</span>
+        <span>{results ? `${results.length} ${results.length === 1 ? 'result' : 'results'}` : `${listing.total.toLocaleString()} ${listing.total === 1 ? 'item' : 'items'}`}</span>
         {fullRoot?.scanning && <span className="text-warn">Indexing…</span>}
         <span className="ml-auto">{touch ? 'Tap to open · press and hold to select' : 'Double-click to open · Del to delete · F2 to rename'}</span>
       </div>

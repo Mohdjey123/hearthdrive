@@ -167,7 +167,7 @@ export function UploadLinksSection() {
   }
   return (
     <section>
-      <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-subtle">Upload links</h2>
+      <h2 className="px-1 pb-2 text-[12px] font-semibold tracking-wide text-muted uppercase">Upload links</h2>
       {links.error ? <ErrorNote>{links.error.message}</ErrorNote> : !links.data ? <Spinner /> : list.length === 0 ? (
         <p className="px-1 text-[12.5px] text-subtle">
           To collect files from people without HearthDrive, select a folder in Files and choose Ask for files. They add files from a page

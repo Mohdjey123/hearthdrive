@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowUpDown, CheckCircle2, ChevronsUp, CopyPlus, FolderSync, ImageUp, Link2, Pause, Play, RotateCcw, ShieldCheck, Upload, X, XCircle } from 'lucide-react'
+import { ArrowUpDown, CheckCircle2, ChevronsUp, CopyPlus, FolderSync, ImageUp, Link2, Pause, Play, RotateCcw, Settings2, ShieldCheck, Upload, X, XCircle } from 'lucide-react'
 import { cancelTransfer, clearFinished, retryTransfer, useTransfers, type Transfer } from '../stores/transfers'
 import { api, type Job, type TransferSettings } from '../services/api'
 import { useResource } from '../hooks/useResource'
@@ -272,7 +272,7 @@ export function Transfers() {
         actions={
           <>
             {finished && <Button onClick={clear}>Clear finished</Button>}
-            <Button variant="ghost" onClick={() => setSettingsOpen(true)}>Settings</Button>
+            <Button icon={<Settings2 className="size-3.5" />} onClick={() => setSettingsOpen(true)}>Settings</Button>
           </>
         }
       />

@@ -6,7 +6,7 @@ import { ACCESS } from './FolderSharing'
 import { toast, toastError } from './Toasts'
 import { Button, ErrorNote, Field, IconButton, Input, Modal, Spinner } from './ui'
 
-const heading = 'mb-3 text-[11px] font-semibold uppercase tracking-wider text-subtle'
+const heading = 'px-1 text-[12px] font-semibold tracking-wide text-muted uppercase'
 const selectClass = 'h-9 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-fg outline-none focus:border-accent'
 
 /** Ticks people on this computer. */
@@ -209,8 +209,8 @@ export function GroupsSection({ onChanged }: { onChanged: () => void }) {
   const list = groups.data ?? []
   return (
     <section>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <h2 className={`${heading} mb-0 mr-auto`}>Groups</h2>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className={`${heading} mr-auto`}>Groups</h2>
         <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setEditing('new')}>New group</Button>
         <Button size="sm" variant="primary" icon={<Home className="size-3.5" />} disabled={!groups.data || !people.data} onClick={() => setSpace(true)}>
           New family space

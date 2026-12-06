@@ -16,7 +16,7 @@ import { Badge, Button, ErrorNote, Field, Input, Modal, PageHeader, Panel, Spinn
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-1 items-start gap-1 py-3 md:grid-cols-[200px_1fr] md:gap-4">
+    <div className="grid grid-cols-1 items-baseline gap-1 py-3 md:grid-cols-[200px_1fr] md:gap-4">
       <div className="text-muted">{label}</div>
       <div className="min-w-0 break-words">{children}</div>
     </div>
