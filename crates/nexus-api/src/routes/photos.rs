@@ -286,9 +286,15 @@ pub async fn similar(State(s): State<SharedState>, user: AuthUser, Query(q): Que
     })
     .await
     .map_err(|e| NexusError::internal(e.to_string()))?;
+    // Every photo of every group in one go, not two queries per group.
+    let mut found: HashMap<String, MediaItem> = HashMap::new();
+    let all: Vec<String> = groups.iter().flatten().cloned().collect();
+    for part in all.chunks(500) {
+        found.extend(readable(&user, s.db.media_items(part).await?).into_iter().map(|i| (i.file.id.clone(), i)));
+    }
     let mut out = Vec::new();
     for ids in groups {
-        let mut items = readable(&user, s.db.media_items(&ids).await?);
+        let mut items: Vec<MediaItem> = ids.iter().filter_map(|id| found.remove(id)).collect();
         if items.len() < 2 {
             continue;
         }

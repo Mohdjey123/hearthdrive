@@ -11,6 +11,7 @@ use crate::winrt;
 use nexus_common::kinds;
 use nexus_common::time::now_ms;
 use nexus_common::types::FileEntry;
+use nexus_database::{DocFound, DocRead};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -287,21 +288,49 @@ async fn run_batch(state: &SharedState) -> usize {
         }
     };
     let n = todo.len();
-    for file in todo {
-        read_one(state, file).await;
+    // A few at a time (a big PDF does not hold up the notes behind it), and
+    // kept in one write: each file written on its own waited its turn behind
+    // everyone's changes, so new text was found only minutes later.
+    use futures_util::StreamExt;
+    let read: Vec<(FileEntry, &'static str, Result<String, String>)> =
+        futures_util::stream::iter(todo).map(|file| read_one(state, file)).buffer_unordered(4).filter_map(|r| async { r }).collect().await;
+    let ids: Vec<String> = read.iter().map(|(f, ..)| f.id.clone()).collect();
+    let documents = state.db.which_are_documents(&ids).await.unwrap_or_default();
+    let reads: Vec<DocRead> = read
+        .into_iter()
+        .map(|(file, method, text)| {
+            let ext = file.extension.as_deref().unwrap_or_default().to_ascii_lowercase();
+            let (body, error) = match text {
+                Ok(t) => (t, None),
+                Err(e) => (String::new(), Some(e)),
+            };
+            let (mut tags, mut found) = (None, None);
+            if !kinds::CODE.contains(&ext.as_str()) {
+                let auto = auto_tags(&body);
+                let is_doc = documents.contains(&file.id)
+                    || nexus_database::DOCUMENT_EXTENSIONS.contains(&ext.as_str())
+                    || auto.iter().any(|t| nexus_database::DOCUMENT_TAGS.contains(&t.as_str()));
+                if is_doc {
+                    found = Some(find_details(&body));
+                }
+                tags = Some(auto);
+            }
+            DocRead { file, method: method.into(), text: body, error, tags, found }
+        })
+        .collect();
+    if let Err(e) = state.db.save_doc_reads(&reads, now_ms()).await {
+        tracing::warn!(error = %e, files = reads.len(), "could not save the text read from documents");
     }
     n + backfill(state).await
 }
 
-async fn read_one(state: &SharedState, file: FileEntry) {
-    let Ok(root) = state.db.get_root(&file.root_id).await else { return };
-    if state.storage.ensure_online(&root).is_err() {
-        return;
-    }
-    let Ok(path) = state.storage.resolve(&root, &file.relative_path) else { return };
+/// Reads the text of one file; `None` when it cannot be reached now.
+async fn read_one(state: &SharedState, file: FileEntry) -> Option<(FileEntry, &'static str, Result<String, String>)> {
+    let root = state.db.get_root(&file.root_id).await.ok()?;
+    state.storage.ensure_online(&root).ok()?;
+    let path = state.storage.resolve(&root, &file.relative_path).ok()?;
     let ext = file.extension.as_deref().unwrap_or_default().to_ascii_lowercase();
     let size = file.size.max(0) as u64;
-    let is_code = kinds::CODE.contains(&ext.as_str());
     let (method, text) = tokio::task::spawn_blocking(move || {
         if nexus_storage::paths::path_is_cloud_only(&path) {
             return ("none", Err("Kept online only by another cloud service".to_string()));
@@ -311,21 +340,14 @@ async fn read_one(state: &SharedState, file: FileEntry) {
     })
     .await
     .unwrap_or(("none", Err("Reading the document failed".into())));
-    let now = now_ms();
-    let (body, error) = match text {
-        Ok(t) => (t, None),
-        Err(e) => (String::new(), Some(e)),
-    };
-    if let Err(e) = state.db.save_doc_text(&file, method, &body, error.as_deref(), now).await {
-        tracing::debug!(error = %e, file = %file.relative_path, "could not save document text");
-        return;
-    }
-    if !is_code {
-        let tags = auto_tags(&body);
-        let _ = state.db.set_file_tags(&file, &tags, true, "nexus", now).await;
-        if state.db.is_document(&file.id).await.unwrap_or(false) {
-            save_found(state, &file, &body).await;
-        }
+    Some((file, method, text))
+}
+
+fn find_details(body: &str) -> DocFound {
+    DocFound {
+        date: crate::docmeta::find_date(body),
+        sender: crate::docmeta::find_sender(body),
+        amount: crate::docmeta::find_amount(body),
     }
 }
 

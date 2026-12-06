@@ -54,7 +54,8 @@ pub async fn duplicates(
     user.require(Action::Read)?;
     let limit = super::clamp_limit(q.limit, 100, 500);
     let groups = s.db.duplicate_groups(q.root_id.as_deref(), q.min_size.unwrap_or(1 << 20), limit).await?;
-    let mut out = Vec::new();
+    let mut heads = Vec::new();
+    let mut all = Vec::new();
     for mut files in groups {
         files.retain(|f| user.may(&f.root_id, &f.relative_path, Need::Read));
         if files.len() < 2 {
@@ -62,9 +63,15 @@ pub async fn duplicates(
         }
         let size = files[0].size;
         let hash = files[0].content_hash.clone().unwrap_or_default();
-        let wasted = size * (files.len() as i64 - 1);
-        out.push(DuplicateGroup { hash, size, wasted, files: with_roots(&s, files).await? });
+        heads.push((hash, size, files.len()));
+        all.extend(files);
     }
+    // The storage locations' names once for all, not once per group.
+    let mut found = with_roots(&s, all).await?.into_iter();
+    let out = heads
+        .into_iter()
+        .map(|(hash, size, n)| DuplicateGroup { hash, size, wasted: size * (n as i64 - 1), files: found.by_ref().take(n).collect() })
+        .collect();
     Ok(Json(out))
 }
 

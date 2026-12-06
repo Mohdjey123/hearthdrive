@@ -16,6 +16,27 @@ pub struct FileTag {
     pub added_at: i64,
 }
 
+/// What was read from one file, to keep with [`Database::save_doc_reads`].
+#[derive(Debug, Clone)]
+pub struct DocRead {
+    pub file: FileEntry,
+    pub method: String,
+    pub text: String,
+    pub error: Option<String>,
+    /// Tags found in the text, replacing the ones found earlier; `None`
+    /// leaves the file's tags alone.
+    pub tags: Option<Vec<String>>,
+    /// Date, sender and amount found in a document.
+    pub found: Option<DocFound>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DocFound {
+    pub date: Option<String>,
+    pub sender: Option<String>,
+    pub amount: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct TagCount {
     pub tag: String,
@@ -303,45 +324,118 @@ impl Database {
         error: Option<&str>,
         at: i64,
     ) -> Result<()> {
+        let read = DocRead { file: file.clone(), method: method.into(), text: text.into(), error: error.map(Into::into), tags: None, found: None };
+        self.save_doc_reads(std::slice::from_ref(&read), at).await
+    }
+
+    /// Keeps what was read from several files, in one write. Each file
+    /// written on its own waited its turn behind everyone's changes, so with
+    /// many people at once new text was searchable only minutes later.
+    pub async fn save_doc_reads(&self, reads: &[DocRead], at: i64) -> Result<()> {
+        if reads.is_empty() {
+            return Ok(());
+        }
         // Text is found through doc_text_rows: doc_text's file_id is not
         // indexed, so looking it up there reads every document's text. The
         // first statement writes, so the transaction waits for the write
         // lock instead of failing when another write lands in between.
         let mut tx = self.begin_write().await?;
-        let old = sqlx::query_scalar::<_, i64>("DELETE FROM doc_text_rows WHERE file_id = ? RETURNING row")
+        for r in reads {
+            let file = &r.file;
+            // Gone, moved or changed since it was read: what was read is not
+            // its text (a file renamed while being read failed with "not
+            // found", and was never read again). It is read anew instead.
+            let here: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM files WHERE id = ? AND relative_path = ? AND modified_at IS ? AND size = ?",
+            )
             .bind(&file.id)
+            .bind(&file.relative_path)
+            .bind(file.modified_at)
+            .bind(file.size)
             .fetch_optional(&mut *tx)
             .await?;
-        if let Some(row) = old {
-            sqlx::query("DELETE FROM doc_text WHERE rowid = ?").bind(row).execute(&mut *tx).await?;
-        }
-        if !text.trim().is_empty() {
-            let row = sqlx::query("INSERT INTO doc_text (file_id, body) VALUES (?, ?)")
+            if here.is_none() {
+                continue;
+            }
+            let old = sqlx::query_scalar::<_, i64>("DELETE FROM doc_text_rows WHERE file_id = ? RETURNING row")
                 .bind(&file.id)
-                .bind(text)
-                .execute(&mut *tx)
-                .await?
-                .last_insert_rowid();
-            sqlx::query("INSERT INTO doc_text_rows (file_id, row) VALUES (?, ?)")
+                .fetch_optional(&mut *tx)
+                .await?;
+            if let Some(row) = old {
+                sqlx::query("DELETE FROM doc_text WHERE rowid = ?").bind(row).execute(&mut *tx).await?;
+            }
+            if !r.text.trim().is_empty() {
+                let row = sqlx::query("INSERT INTO doc_text (file_id, body) VALUES (?, ?)")
+                    .bind(&file.id)
+                    .bind(&r.text)
+                    .execute(&mut *tx)
+                    .await?
+                    .last_insert_rowid();
+                sqlx::query("INSERT INTO doc_text_rows (file_id, row) VALUES (?, ?)")
+                    .bind(&file.id)
+                    .bind(row)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO doc_state (file_id, root_id, modified_at, method, chars, read_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&file.id)
+            .bind(&file.root_id)
+            .bind(file.modified_at)
+            .bind(&r.method)
+            .bind(r.text.chars().count() as i64)
+            .bind(at)
+            .bind(&r.error)
+            .execute(&mut *tx)
+            .await?;
+            if let Some(tags) = &r.tags {
+                sqlx::query("DELETE FROM file_tags WHERE file_id = ? AND auto = 1").bind(&file.id).execute(&mut *tx).await?;
+                for tag in tags {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO file_tags (file_id, root_id, tag, added_by, auto, added_at) VALUES (?, ?, ?, 'nexus', 1, ?)",
+                    )
+                    .bind(&file.id)
+                    .bind(&file.root_id)
+                    .bind(tag)
+                    .bind(at)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            if let Some(found) = &r.found {
+                sqlx::query(
+                    "INSERT INTO doc_meta (file_id, root_id, found_date, found_sender, found_amount) VALUES (?, ?, ?, ?, ?) \
+                     ON CONFLICT (file_id) DO UPDATE SET found_date = excluded.found_date, found_sender = excluded.found_sender, \
+                     found_amount = excluded.found_amount",
+                )
                 .bind(&file.id)
-                .bind(row)
+                .bind(&file.root_id)
+                .bind(&found.date)
+                .bind(&found.sender)
+                .bind(&found.amount)
                 .execute(&mut *tx)
                 .await?;
+            }
         }
-        sqlx::query(
-            "INSERT OR REPLACE INTO doc_state (file_id, root_id, modified_at, method, chars, read_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&file.id)
-        .bind(&file.root_id)
-        .bind(file.modified_at)
-        .bind(method)
-        .bind(text.chars().count() as i64)
-        .bind(at)
-        .bind(error)
-        .execute(&mut *tx)
-        .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Which of these files are documents (by their kind or their tags).
+    pub async fn which_are_documents(&self, ids: &[String]) -> Result<std::collections::HashSet<String>> {
+        let mut out = std::collections::HashSet::new();
+        for part in ids.chunks(500) {
+            let mut q = self.document_query("f.id", &DocFilter::default());
+            q.push(" AND f.id IN (");
+            let mut sep = q.separated(", ");
+            for id in part {
+                sep.push_bind(id.clone());
+            }
+            sep.push_unseparated(")");
+            out.extend(q.build_query_scalar::<String>().fetch_all(&self.pool).await?);
+        }
+        Ok(out)
     }
 
     pub async fn doc_state(&self, file_id: &str) -> Result<Option<DocState>> {
@@ -438,7 +532,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use crate::Database;
+    use crate::{Database, DocRead};
 
     async fn count(db: &Database, sql: &'static str) -> i64 {
         sqlx::query_scalar::<_, i64>(sql).fetch_one(db.pool()).await.unwrap()
@@ -495,6 +589,56 @@ mod tests {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text WHERE file_id = 'a'").await, 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM doc_text_rows").await, 1);
         assert!(db.doc_snippet("b", "holiday").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn text_read_before_a_rename_is_read_again() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO storage_roots (id, device_id, name, absolute_path, root_type, created_at) \
+             VALUES ('r', 'd', 'Root', 'C:/root', 'existing', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        for id in ["a", "b"] {
+            sqlx::query(
+                "INSERT INTO files (id, root_id, relative_path, parent_path, filename, extension, modified_at, indexed_at) \
+                 VALUES (?, 'r', ?, '', ?, 'txt', 1, 0)",
+            )
+            .bind(id)
+            .bind(format!("{id}.txt"))
+            .bind(format!("{id}.txt"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        sqlx::query("PRAGMA foreign_keys = ON").execute(db.pool()).await.unwrap();
+        let todo = db.doc_todo(&["txt"], 10).await.unwrap();
+        assert_eq!(todo.len(), 2);
+        // "a" is renamed while it is being read, so reading it failed.
+        sqlx::query("UPDATE files SET relative_path = 'c.txt', filename = 'c.txt' WHERE id = 'a'").execute(db.pool()).await.unwrap();
+        let reads: Vec<DocRead> = todo
+            .into_iter()
+            .map(|file| {
+                let gone = file.id == "a";
+                DocRead {
+                    text: if gone { String::new() } else { "garden plans".into() },
+                    error: gone.then(|| "The system cannot find the file specified. (os error 2)".into()),
+                    method: "text".into(),
+                    tags: Some(vec!["plans".into()]),
+                    found: None,
+                    file,
+                }
+            })
+            .collect();
+        db.save_doc_reads(&reads, 5).await.unwrap();
+        // "b" is kept, with its tags; "a" is to be read again, under its new name.
+        assert!(db.doc_snippet("b", "garden").await.unwrap().is_some());
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM file_tags WHERE file_id = 'b' AND auto = 1").await, 1);
+        let again = db.doc_todo(&["txt"], 10).await.unwrap();
+        assert_eq!(again.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(), ["c.txt"]);
     }
 
     #[tokio::test]

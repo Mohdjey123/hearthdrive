@@ -1,5 +1,6 @@
 use crate::{Database, SeenRows, Walk, like_escape};
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite};
+use std::collections::HashMap;
 use nexus_common::types::{FileEntry, NewEntry};
 use nexus_common::{NexusError, Result};
 use serde::Serialize;
@@ -633,18 +634,26 @@ impl Database {
         q.push(" GROUP BY content_hash HAVING COUNT(*) > 1 ORDER BY MAX(size) * (COUNT(*) - 1) DESC LIMIT ")
             .push_bind(limit);
         let hashes: Vec<String> = q.build_query_scalar().fetch_all(&self.pool).await?;
-        let mut groups = Vec::with_capacity(hashes.len());
-        for hash in hashes {
+        // All copies at once: one query per group kept the connections busy
+        // for seconds when many people looked at the same time.
+        let mut by_hash: HashMap<String, Vec<FileEntry>> = HashMap::with_capacity(hashes.len());
+        for part in hashes.chunks(500) {
             let mut q: QueryBuilder<Sqlite> =
-                QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files WHERE is_dir = 0 AND content_hash = "));
-            q.push_bind(hash);
+                QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files WHERE is_dir = 0 AND content_hash IN ("));
+            let mut sep = q.separated(", ");
+            for hash in part {
+                sep.push_bind(hash.clone());
+            }
+            sep.push_unseparated(")");
             if let Some(root) = root_id {
                 q.push(" AND root_id = ").push_bind(root.to_string());
             }
             q.push(" ORDER BY modified_at ASC");
-            groups.push(q.build_query_as::<FileEntry>().fetch_all(&self.pool).await?);
+            for f in q.build_query_as::<FileEntry>().fetch_all(&self.pool).await? {
+                by_hash.entry(f.content_hash.clone().unwrap_or_default()).or_default().push(f);
+            }
         }
-        Ok(groups)
+        Ok(hashes.iter().filter_map(|h| by_hash.remove(h)).collect())
     }
 
     pub async fn recent_files(&self, visible: Option<&Visible>, offset: i64, limit: i64) -> Result<Vec<FileEntry>> {
