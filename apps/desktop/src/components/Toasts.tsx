@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { CheckCircle2, AlertCircle, X } from 'lucide-react'
 import { ErrorText } from './ErrorText'
 import { Progress, cx } from './ui'
@@ -67,7 +67,32 @@ export function startActivity(label: string, start: Omit<Partial<Activity>, 'id'
   }
 }
 
+/** How many bottom sheets are open. On a phone a sheet covers the bottom
+ *  of the screen where messages appear, so while one is open they appear
+ *  at the top instead, and the sheet's buttons can still be tapped. */
+let sheets = 0
+const sheetListeners = new Set<() => void>()
+
+export function useSheetOpen(open: boolean) {
+  useEffect(() => {
+    if (!open) return
+    sheets++
+    sheetListeners.forEach((l) => l())
+    return () => {
+      sheets--
+      sheetListeners.forEach((l) => l())
+    }
+  }, [open])
+}
+
 export function Toasts() {
+  const aboveSheet = useSyncExternalStore(
+    (cb) => {
+      sheetListeners.add(cb)
+      return () => sheetListeners.delete(cb)
+    },
+    () => sheets > 0,
+  )
   const list = useSyncExternalStore(
     (cb) => {
       listeners.add(cb)
@@ -83,7 +108,12 @@ export function Toasts() {
     () => activities,
   )
   return (
-    <div className="pointer-events-none fixed inset-x-4 bottom-20 z-[60] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-80">
+    <div
+      className={cx(
+        'pointer-events-none fixed inset-x-4 bottom-20 z-[60] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-80',
+        aboveSheet && 'toasts-top',
+      )}
+    >
       {running.map((a) => (
         <div key={a.id} role="status" className="pointer-events-auto flex items-start gap-1 rounded-md border border-line bg-panel py-2.5 pr-1.5 pl-3 shadow-lg shadow-black/30">
           <Progress

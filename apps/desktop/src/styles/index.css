@@ -133,6 +133,14 @@ body {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
 }
 
+/* While a bottom sheet is open on a phone, messages appear at the top. */
+@media (max-width: 767.98px) {
+  .toasts-top {
+    top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+    bottom: auto;
+  }
+}
+
 /* The More sheet on phones slides up; nothing moves with reduced motion. */
 @keyframes sheet-up {
   from { transform: translateY(100%); }

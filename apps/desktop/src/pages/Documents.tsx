@@ -72,7 +72,7 @@ export function Documents({ route }: { route: Route }) {
         actions={
           <>
             {(peers.length > 0 || isMobile()) && (
-              <select className={SELECT} value={deviceId ?? ''} onChange={(e) => go({ device: e.target.value, tag: '', year: '', sender: '' })}>
+              <select className={SELECT} aria-label="Computer" value={deviceId ?? ''} onChange={(e) => go({ device: e.target.value, tag: '', year: '', sender: '' })}>
                 {!isMobile() && <option value="">This {thisDevice()}</option>}
                 {isMobile() && deviceId === null && <option value="">Choose a computer</option>}
                 {peers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}

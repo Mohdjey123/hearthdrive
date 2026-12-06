@@ -56,6 +56,12 @@ export const isArchive = (name: string) => ARCHIVE_RE.test(name)
 /** A search result, tagged with the device it lives on when searching all
  *  devices (`''` = this device). Untagged results belong to the device being browsed. */
 type Found = FoundItem & { device_id?: string; device_name?: string }
+
+/** Where a search result is: device, storage location and folder. */
+function foundIn(f: FileEntry): string {
+  const found = f as Found
+  return `${found.device_name ? `${found.device_name} · ` : ''}${found.root_name ?? ''}${f.parent_path ? ` / ${f.parent_path}` : ''}`
+}
 const PAGE = 300
 
 const listingKey = (fapi: FileApi, rootId: string, path: string, sort: Sort, order: string) =>
@@ -951,10 +957,10 @@ export function Files({ route }: { route: Route }) {
           <IconButton label="Download from a link" disabled={!canAdd || !!results} onClick={() => setFetching(true)}>
             <Globe className="size-4" />
           </IconButton>
-          <Button size="sm" icon={<FolderPlus className="size-3.5" />} disabled={!canAdd || !!results} onClick={() => setDialog('folder')}>
+          <Button size="sm" icon={<FolderPlus className="size-3.5" />} disabled={!canAdd || !!results} onClick={() => setDialog('folder')} aria-label="New folder" title="New folder">
             <span className="hidden sm:inline">New folder</span>
           </Button>
-          <Button size="sm" variant="primary" icon={<Upload className="size-3.5" />} disabled={!canAdd || !!results} onClick={chooseUploads}>
+          <Button size="sm" variant="primary" icon={<Upload className="size-3.5" />} disabled={!canAdd || !!results} onClick={chooseUploads} aria-label="Upload" title="Upload">
             <span className="hidden sm:inline">Upload</span>
           </Button>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => { upload(e.target.files); e.target.value = '' }} />
@@ -1014,7 +1020,7 @@ export function Files({ route }: { route: Route }) {
             <table className="w-full table-fixed text-left">
               <thead className="sticky top-0 z-[1] bg-bg text-[12px] text-muted">
                 <tr className="border-b border-line">
-                  <th className="w-9 pl-4">
+                  <th className="w-9 pl-4 pointer-coarse:w-12">
                     <input
                       type="checkbox"
                       aria-label="Select all"
@@ -1024,10 +1030,10 @@ export function Files({ route }: { route: Route }) {
                     />
                   </th>
                   <th className="py-2 font-medium"><SortHeader label="Name" field="name" sort={sort} order={order} onSort={onSort} /></th>
-                  {results && <th className={cx('hidden w-64 font-medium', narrow ? 'xl:table-cell' : 'md:table-cell')}>Location</th>}
+                  {results && <th className={cx('hidden w-56 font-medium', narrow ? '2xl:table-cell' : 'xl:table-cell')}>Location</th>}
                   <th className="w-20 pr-3 font-medium md:w-28 md:pr-0"><SortHeader label="Size" field="size" sort={sort} order={order} onSort={onSort} className="ml-auto" /></th>
                   <th className={cx('hidden w-44 pl-6 font-medium', narrow ? 'lg:table-cell' : 'md:table-cell')}><SortHeader label="Modified" field="modified" sort={sort} order={order} onSort={onSort} /></th>
-                  <th className={cx('hidden w-24 pr-4 font-medium', narrow ? 'xl:table-cell' : 'md:table-cell')}><SortHeader label="Type" field="type" sort={sort} order={order} onSort={onSort} /></th>
+                  <th className={cx('hidden w-24 pr-4 font-medium', narrow ? 'xl:table-cell' : 'lg:table-cell')}><SortHeader label="Type" field="type" sort={sort} order={order} onSort={onSort} /></th>
                 </tr>
               </thead>
               <tbody>
@@ -1044,21 +1050,25 @@ export function Files({ route }: { route: Route }) {
                       <td className="pl-4" onClick={(e) => e.stopPropagation()}>
                         <input type="checkbox" aria-label={`Select ${f.filename}`} className="accent-[var(--nx-accent)]" checked={isSel} onChange={() => toggle(f)} />
                       </td>
-                      <td className="truncate pr-3">
+                      <td className={cx('truncate pr-3', results && 'py-1')}>
                         <span className="flex items-center gap-2.5">
                           <FileIcon entry={f} />
-                          <span className={cx('truncate', f.availability !== 'online' && 'text-muted')}>{f.filename}</span>
-                          {f.availability === 'offline' && <WifiOff className="size-3.5 shrink-0 text-warn" />}
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-2.5">
+                              <span className={cx('truncate', f.availability !== 'online' && 'text-muted')}>{f.filename}</span>
+                              {f.availability === 'offline' && <WifiOff className="size-3.5 shrink-0 text-warn" />}
+                            </span>
+                            {/* Where the Location column does not fit, the place goes under the name. */}
+                            {results && <span className={cx('block truncate text-[11.5px] text-subtle', narrow ? '2xl:hidden' : 'xl:hidden')}>{foundIn(f)}</span>}
+                          </span>
                         </span>
                       </td>
                       {results && (
-                        <td className={cx('hidden truncate pr-3 text-muted', narrow ? 'xl:table-cell' : 'md:table-cell')}>
-                          {(f as Found).device_name ? `${(f as Found).device_name} · ` : ''}{(f as FoundItem).root_name}{f.parent_path ? ` / ${f.parent_path}` : ''}
-                        </td>
+                        <td className={cx('hidden truncate pr-3 text-muted', narrow ? '2xl:table-cell' : 'xl:table-cell')}>{foundIn(f)}</td>
                       )}
                       <td className="pr-3 text-right text-muted tabular md:pr-0">{f.is_dir ? '' : formatBytes(f.size)}</td>
                       <td className={cx('hidden truncate pl-6 text-muted', narrow ? 'lg:table-cell' : 'md:table-cell')}>{formatDate(f.modified_at)}</td>
-                      <td className={cx('hidden truncate pr-4 text-muted', narrow ? 'xl:table-cell' : 'md:table-cell')}>{fileKind(f)}</td>
+                      <td className={cx('hidden truncate pr-4 text-muted', narrow ? 'xl:table-cell' : 'lg:table-cell')}>{fileKind(f)}</td>
                     </tr>
                   )
                 })}

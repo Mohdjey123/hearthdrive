@@ -9,6 +9,7 @@ import { api, isMobile } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { cx, StatusDot } from './ui'
 import { hasTitleBar } from './TitleBar'
+import { useSheetOpen } from './Toasts'
 
 const NAV: { page: Page; label: string; icon: typeof Folder }[] = [
   { page: 'overview', label: 'Overview', icon: LayoutGrid },
@@ -125,6 +126,7 @@ export function BottomNav({ current }: { current: Page }) {
   const tabs = NAV.filter((n) => TABS.includes(n.page) && pageAvailable(n.page))
   const more = NAV.filter((n) => !TABS.includes(n.page) && pageAvailable(n.page))
   const inMore = more.some((n) => n.page === current)
+  useSheetOpen(open)
 
   // The open sheet has its own history entry, so Android's Back button
   // (which steps back through the web view's history) closes it first.

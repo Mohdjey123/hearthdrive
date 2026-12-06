@@ -641,9 +641,9 @@ function CacheRow({ data, onSaved }: { data: VirtualDriveStatus; onSaved: () => 
     <Row label="Offline cache">
       <div className="flex flex-wrap items-center gap-2 text-[13px]">
         Keep up to
-        <Input className="w-20" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
+        <Input className="w-20" aria-label="Gigabytes to keep" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
         GB of downloaded files; clear files not opened for
-        <Input className="w-16" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+        <Input className="w-16" aria-label="Days not opened" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
         days
       </div>
       <label className="mt-2 flex items-center gap-2 text-[13px]">
@@ -736,6 +736,7 @@ function VirtualDrivePanel() {
         <Row label="Folder">
           <div className="flex gap-2">
             <Input
+              aria-label="Folder"
               value={chosen}
               disabled={busy}
               spellCheck={false}

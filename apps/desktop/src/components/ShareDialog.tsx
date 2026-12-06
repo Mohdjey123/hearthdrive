@@ -165,7 +165,7 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
           <div className="space-y-3">
             <p className="flex items-center gap-1.5 font-medium"><Check className="size-4 text-accent" /> The link is ready</p>
             <div className="flex gap-2">
-              <Input readOnly value={link.url} onFocus={(e) => e.target.select()} className="font-mono text-[12px]" />
+              <Input readOnly aria-label="Link" value={link.url} onFocus={(e) => e.target.select()} className="font-mono text-[12px]" />
               <Button variant="primary" icon={<Copy className="size-3.5" />} onClick={() => void copyText(link.url!, 'Link copied')}>Copy</Button>
             </div>
             {typeof navigator.share === 'function' && (

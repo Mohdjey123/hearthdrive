@@ -205,6 +205,7 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
               <div className="flex items-center gap-2 pl-6">
                 <Input
                   type="number"
+                  aria-label="Speed limit in KB/s"
                   min={1}
                   className="w-28"
                   value={form.limit_kbps || 1024}
@@ -221,9 +222,9 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
             </label>
             {scheduled && (
               <div className="flex flex-wrap items-center gap-2 pl-6">
-                <Input type="time" className="w-28" value={form.hours_start ?? '22:00'} onChange={(e) => setForm({ ...form, hours_start: e.target.value })} />
+                <Input type="time" aria-label="From" className="w-28" value={form.hours_start ?? '22:00'} onChange={(e) => setForm({ ...form, hours_start: e.target.value })} />
                 <span className="text-muted">to</span>
-                <Input type="time" className="w-28" value={form.hours_end ?? '07:00'} onChange={(e) => setForm({ ...form, hours_end: e.target.value })} />
+                <Input type="time" aria-label="Until" className="w-28" value={form.hours_end ?? '07:00'} onChange={(e) => setForm({ ...form, hours_end: e.target.value })} />
                 <span className="block w-full text-[12px] text-subtle">
                   This computer's time. Outside these hours transfers wait, and running ones pause and continue later.
                 </span>

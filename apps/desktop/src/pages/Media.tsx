@@ -292,7 +292,7 @@ export function Media({ route }: { route: Route }) {
         subtitle={deviceId ? `On ${(devices.data ?? []).find((d) => d.id === deviceId)?.name ?? 'a paired device'}` : `On this ${thisDevice()}`}
         actions={
           (peers.length > 0 || isMobile()) && (
-            <select className="h-8 rounded-md border border-line bg-panel px-2 text-[12.5px]" value={deviceId ?? ''} onChange={(e) => go(tab, e.target.value)}>
+            <select aria-label="Computer" className="h-8 rounded-md border border-line bg-panel px-2 text-[12.5px]" value={deviceId ?? ''} onChange={(e) => go(tab, e.target.value)}>
               {!isMobile() && <option value="">This {thisDevice()}</option>}
               {isMobile() && deviceId === null && <option value="">Choose a computer</option>}
               {peers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}

@@ -54,7 +54,7 @@ function LinkBox({ link, onChanged }: { link: UploadLink; onChanged: () => void 
     <div>
       {url && (
         <div className="flex gap-2">
-          <Input readOnly value={url} className="font-mono text-[12px]" onFocus={(e) => e.target.select()} />
+          <Input readOnly aria-label="Link" value={url} className="font-mono text-[12px]" onFocus={(e) => e.target.select()} />
           <IconButton label="Copy the link" onClick={() => void copyText(url, 'Link copied')}><Copy className="size-4" /></IconButton>
         </div>
       )}

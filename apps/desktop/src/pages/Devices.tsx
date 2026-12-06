@@ -319,6 +319,7 @@ function DeviceCard({ d, introducer, onRemove, onBlock }: {
               <dt className="text-subtle">Access to this {thisDevice()}</dt>
               <dd className="mt-0.5">
                 <select
+                  aria-label={`Access to this ${thisDevice()}`}
                   value={role}
                   onChange={(e) => void changeRole(e.target.value as Role)}
                   className="-ml-1 rounded border border-transparent bg-transparent px-0.5 text-fg outline-none hover:border-line focus:border-accent"

@@ -155,7 +155,7 @@ function Timeline({ prefix, kind, onOpen, selected, setSelected }: {
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-[12.5px]">
         {(overview.data?.cameras.length ?? 0) > 1 && (
-          <select className="h-8 rounded-md border border-line bg-panel px-2" value={camera} onChange={(e) => setCamera(e.target.value)}>
+          <select aria-label="Camera" className="h-8 rounded-md border border-line bg-panel px-2" value={camera} onChange={(e) => setCamera(e.target.value)}>
             <option value="">Every camera</option>
             {overview.data!.cameras.map(([c, n]) => <option key={c} value={c}>{c} ({n.toLocaleString()})</option>)}
           </select>
@@ -568,6 +568,7 @@ export function Photos({ route }: { route: Route }) {
             )}
             {(peers.length > 0 || isMobile()) && (
               <select
+                aria-label="Computer"
                 className="h-8 rounded-md border border-line bg-panel px-2 text-[12.5px]"
                 value={deviceId ?? '-'}
                 onChange={(e) => e.target.value !== '-' && go(tab, e.target.value)}

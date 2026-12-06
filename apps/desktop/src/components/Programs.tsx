@@ -83,7 +83,7 @@ export function ProgramsPanel({ manage }: { manage: boolean }) {
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-muted">Port</span>
-                    <Input type="number" className="w-28" min={1024} max={65535} value={draft.port} disabled={!manage || busy}
+                    <Input type="number" aria-label="Port" className="w-28" min={1024} max={65535} value={draft.port} disabled={!manage || busy}
                       onChange={(e) => setDraft({ ...draft, port: Number(e.target.value) })}
                       onBlur={() => state.data && draft.port !== state.data.settings.port && void save(draft)} />
                   </div>

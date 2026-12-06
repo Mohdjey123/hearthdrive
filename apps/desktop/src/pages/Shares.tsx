@@ -69,7 +69,7 @@ function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) 
               {isMobile() && typeof navigator.share === 'function' ? (
                 <IconButton label="Share link" onClick={() => void passOn(link)}><Share2 className="size-4" /></IconButton>
               ) : null}
-              <Button size="sm" icon={<Copy className="size-3.5" />} onClick={() => void copyText(link.url!, 'Link copied')}>
+              <Button size="sm" icon={<Copy className="size-3.5" />} onClick={() => void copyText(link.url!, 'Link copied')} aria-label="Copy link" title="Copy link">
                 <span className="hidden sm:inline">Copy link</span>
               </Button>
             </>
