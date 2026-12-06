@@ -7,6 +7,9 @@
 //! token) and hands what to show to `NodeService.showTransfers` (Kotlin)
 //! through JNI, only when that changes. It looks every second while
 //! something runs and every few seconds otherwise.
+//!
+//! The same loop keeps the home-screen widget's backup status current
+//! (`GET /api/v1/backup`, handed to `NodeService.showBackup`).
 
 use jni::JavaVM;
 use jni::objects::{GlobalRef, JClass, JValue};
@@ -60,6 +63,46 @@ impl Job {
     }
 }
 
+#[derive(Deserialize)]
+struct BackupStatus {
+    backup: Option<Backup>,
+}
+
+#[derive(Deserialize)]
+struct Backup {
+    enabled: bool,
+    device_name: String,
+    last_run_at: Option<i64>,
+    last_ok_at: Option<i64>,
+    last_error: Option<String>,
+}
+
+/// What the backup widget shows, as JSON for `BackupWidget` (Kotlin):
+/// `state` is "none" (not set up), "off", "running", "failed" or "ok";
+/// times are milliseconds since 1970.
+fn backup_widget(status: &BackupStatus, jobs: &[Job]) -> String {
+    let Some(b) = &status.backup else { return serde_json::json!({ "state": "none" }).to_string() };
+    let running: Vec<&Job> = jobs.iter().filter(|j| j.kind == "backup" && j.active()).collect();
+    let failed = b.last_error.is_some() && b.last_run_at.is_some() && b.last_run_at != b.last_ok_at;
+    let state = if !running.is_empty() {
+        "running"
+    } else if !b.enabled {
+        "off"
+    } else if failed {
+        "failed"
+    } else {
+        "ok"
+    };
+    serde_json::json!({
+        "state": state,
+        "device": b.device_name,
+        "last_ok_at": b.last_ok_at,
+        "done": running.iter().map(|j| j.files_done).sum::<u64>(),
+        "total": running.iter().map(|j| j.files_total).sum::<u64>(),
+    })
+    .to_string()
+}
+
 #[derive(PartialEq, Clone)]
 struct Shown {
     title: String,
@@ -74,6 +117,8 @@ pub async fn watch(ready: tokio::sync::oneshot::Receiver<RuntimeInfo>) {
     let Ok(info) = ready.await else { return };
     let Ok(client) = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build() else { return };
     let url = format!("{}/api/v1/transfers", info.base_url);
+    let backup_url = format!("{}/api/v1/backup", info.base_url);
+    let mut widget: Option<String> = None;
     // Jobs seen running since the notification last showed nothing.
     let mut batch: HashSet<String> = HashSet::new();
     let mut last: Option<Shown> = None;
@@ -86,6 +131,16 @@ pub async fn watch(ready: tokio::sync::oneshot::Receiver<RuntimeInfo>) {
             }
         };
         let jobs: Vec<Job> = jobs.into_iter().filter(|j| SHOWN.contains(&j.kind.as_str())).collect();
+        if let Ok(res) = client.get(&backup_url).bearer_auth(&info.local_token).send().await
+            && res.status().is_success()
+            && let Ok(status) = res.json::<BackupStatus>().await
+        {
+            let next = backup_widget(&status, &jobs);
+            if widget.as_ref() != Some(&next) {
+                show_backup(&next);
+                widget = Some(next);
+            }
+        }
         let active: Vec<&Job> = jobs.iter().filter(|j| j.active()).collect();
         let next = if !active.is_empty() {
             batch.extend(active.iter().map(|j| j.id.clone()));
@@ -186,6 +241,19 @@ fn show(title: &str, text: &str, done: u64, total: u64, state: i32) {
     let _ = env.delete_local_ref(text);
 }
 
+/// Calls `NodeService.showBackup(json)`.
+fn show_backup(json: &str) {
+    let Some((vm, class)) = TARGET.get() else { return };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else { return };
+    let Ok(json) = env.new_string(json) else { return };
+    let class: &JClass = class.as_obj().into();
+    let _ = env.call_static_method(class, "showBackup", "(Ljava/lang/String;)V", &[JValue::Object(&json)]);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    let _ = env.delete_local_ref(json);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +284,23 @@ mod tests {
         assert_eq!(f.state, FAILED);
         assert_eq!(f.text, "2 files sent, 1 failed. Open Transfers to retry.");
         assert!(finished(&[&job("cancelled", 0, 0, 0)]).is_none());
+    }
+
+    #[test]
+    fn backup_widget_states() {
+        let state = |s: &BackupStatus, jobs: &[Job]| serde_json::from_str::<serde_json::Value>(&backup_widget(s, jobs)).unwrap()["state"].clone();
+        let backup = |enabled, run: Option<i64>, ok: Option<i64>, error: Option<&str>| BackupStatus {
+            backup: Some(Backup { enabled, device_name: "Home".into(), last_run_at: run, last_ok_at: ok, last_error: error.map(Into::into) }),
+        };
+        assert_eq!(state(&BackupStatus { backup: None }, &[]), "none");
+        assert_eq!(state(&backup(true, None, None, None), &[]), "ok");
+        assert_eq!(state(&backup(true, Some(5), Some(5), None), &[]), "ok");
+        assert_eq!(state(&backup(true, Some(9), Some(5), Some("Home is offline")), &[]), "failed");
+        assert_eq!(state(&backup(false, Some(9), Some(5), Some("x")), &[]), "off");
+        let mut j = job("running", 4, 0, 0);
+        j.kind = "backup".into();
+        let running = backup_widget(&backup(true, Some(5), Some(5), None), &[j]);
+        let v: serde_json::Value = serde_json::from_str(&running).unwrap();
+        assert_eq!((v["state"].as_str(), v["done"].as_u64(), v["total"].as_u64(), v["device"].as_str()), (Some("running"), Some(4), Some(3), Some("Home")));
     }
 }

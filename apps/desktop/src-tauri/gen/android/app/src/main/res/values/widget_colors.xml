@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home-screen widget, in the app's paper colours (ink in values-night). -->
+<resources>
+    <color name="widget_background">#FFFDF9</color>
+    <color name="widget_button">#F3ECE2</color>
+    <color name="widget_text">#1C1714</color>
+    <color name="widget_muted">#4F443C</color>
+    <color name="widget_alert">#B4431B</color>
+</resources>

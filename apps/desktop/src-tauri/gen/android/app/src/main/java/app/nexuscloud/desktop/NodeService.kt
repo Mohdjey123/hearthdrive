@@ -152,6 +152,16 @@ class NodeService : Service() {
       }
     }
 
+    /**
+     * Hands the photo backup's state to the home-screen widget. Called by the
+     * node (transfers.rs) whenever it changes; [json] is described there.
+     */
+    @JvmStatic
+    fun showBackup(json: String) {
+      val context = app ?: return
+      BackupWidget.save(context, json)
+    }
+
     /** Whether the node was running before the app was updated. */
     fun wasRunning(context: Context): Boolean =
       context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_RUNNING, false)

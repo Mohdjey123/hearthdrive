@@ -130,6 +130,8 @@ class MainActivity : TauriActivity() {
       askingAllFiles = false
       notifyPage("nexus-all-files")
     }
+    // Keeps the widget's "Backed up 2 hours ago" current between its updates.
+    BackupWidget.redrawAll(this)
   }
 
   override fun onStop() {
@@ -455,7 +457,7 @@ class MainActivity : TauriActivity() {
   companion object {
     const val ACTION_SHORTCUT = "app.nexuscloud.desktop.action.SHORTCUT"
     const val EXTRA_ROUTE = "route"
-    private val SHORTCUT_ROUTES = setOf("backup?run=1", "scan", "files", "photos", "transfers")
+    private val SHORTCUT_ROUTES = setOf("backup", "backup?run=1", "scan", "files", "photos", "transfers")
   }
 
   // -- Updates -------------------------------------------------------------

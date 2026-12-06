@@ -18,4 +18,17 @@
     <string name="open_with">"Open with"</string>
     <string name="transfers_channel">"Transfers"</string>
     <string name="transfers_channel_description">"Uploads, backups and files being sent, with their progress."</string>
+    <string name="widget_label">"HearthDrive"</string>
+    <string name="widget_description">"Photo backup at a glance, with Back up now, Scan, Files and Photos"</string>
+    <string name="widget_title">"Photo backup"</string>
+    <string name="widget_back_up">"Back up"</string>
+    <string name="widget_status_unknown">"Open HearthDrive to set up photo backup"</string>
+    <string name="widget_status_none">"Not set up. Tap to choose a computer."</string>
+    <string name="widget_status_off">"Turned off"</string>
+    <string name="widget_status_waiting">"Backing up to %1$s"</string>
+    <string name="widget_status_running">"Backing up · %1$d of %2$d"</string>
+    <string name="widget_status_failed">"The last backup did not finish. Tap to see why."</string>
+    <string name="widget_status_ok">"Backed up %1$s to %2$s"</string>
+    <string name="widget_just_now">"just now"</string>
+    <string name="widget_status_never">"Not backed up yet. It goes to %1$s."</string>
 </resources>
