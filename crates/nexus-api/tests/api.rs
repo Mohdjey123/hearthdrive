@@ -1278,3 +1278,49 @@ async fn the_owner_runs_commands_in_a_terminal_that_keeps_its_folder() {
     let (s, _) = call(app, Method::DELETE, &format!("/api/v1/terminal/sessions/{id}"), Some(&owner), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn requests_that_cannot_be_read_get_an_hd_code() {
+    let h = harness([127, 0, 0, 1]).await;
+    let app = &h.app;
+    let (s, v) = call(app, Method::POST, "/api/v1/setup", Some(LOCAL_TOKEN),
+        Some(json!({"node_name": "Desk", "username": "owner", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let hd = |v: &Value| v["error"]["code"] == "invalid_input" && v["error"]["id"].as_str().is_some_and(|id| id.starts_with("HD-"));
+
+    // A query string without what it needs, or with a word for a number.
+    let (s, v) = call(app, Method::GET, "/api/v1/files", Some(LOCAL_TOKEN), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(hd(&v), "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().starts_with("The address is not right: "), "{v}");
+    let (s, v) = call(app, Method::GET, "/api/v1/files?root_id=x&limit=lots", Some(LOCAL_TOKEN), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(hd(&v), "{v}");
+
+    // A body that is not JSON, or JSON of the wrong shape.
+    let req = Request::post("/api/v1/users")
+        .header(header::HOST, "127.0.0.1:47100")
+        .header(header::AUTHORIZATION, format!("Bearer {LOCAL_TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not json"))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
+    let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(hd(&v), "{v}");
+    let (s, v) = call(app, Method::POST, "/api/v1/users", Some(LOCAL_TOKEN), Some(json!({"username": 5}))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(hd(&v), "{v}");
+
+    // A method the address does not take.
+    let (s, v) = call(app, Method::PATCH, "/api/v1/search", Some(LOCAL_TOKEN), None).await;
+    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(hd(&v), "{v}");
+
+    // What is missing is named with a capital.
+    let (s, v) = call(app, Method::GET, "/api/v1/files/nope", Some(LOCAL_TOKEN), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with(char::is_uppercase), "{v}");
+}

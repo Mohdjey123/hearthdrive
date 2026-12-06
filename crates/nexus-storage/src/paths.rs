@@ -45,7 +45,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     if RESERVED_NAMES.contains(&stem.as_str()) {
-        return Err(rejected(format!("{name} is a reserved name on Windows")));
+        return Err(rejected(format!("Windows does not allow the name {name}")));
     }
     Ok(())
 }

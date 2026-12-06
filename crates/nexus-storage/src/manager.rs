@@ -205,7 +205,14 @@ impl StorageManager {
         if tokio::fs::symlink_metadata(&target).await.is_ok() {
             return Err(Code::AlreadyExists.with(&[("name", &name)]));
         }
-        tokio::fs::create_dir(&target).await?;
+        // Made at the same moment by another request (a double click):
+        // the same answer as when it was there before.
+        match tokio::fs::create_dir(&target).await {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Code::AlreadyExists.with(&[("name", &name)]));
+            }
+            other => other?,
+        }
         Ok((root, rel))
     }
 

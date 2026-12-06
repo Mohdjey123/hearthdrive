@@ -39,8 +39,16 @@ impl IntoResponse for ApiError {
             },
             NexusError::Database(_) | NexusError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        if status.is_server_error() && status != StatusCode::BAD_GATEWAY {
-            tracing::error!(error = %e, id = %e.id(), "request failed");
+        match e {
+            // Expected on some computers or for some files (no ffmpeg, a
+            // picture that cannot be read, a full disk): worth noting, not a
+            // fault in HearthDrive. Another device out of reach is not logged.
+            NexusError::PeerUnreachable(_) => {}
+            NexusError::Unavailable(_) | NexusError::InsufficientStorage(_) => {
+                tracing::warn!(error = %e, id = %e.id(), "request not possible");
+            }
+            _ if status.is_server_error() => tracing::error!(error = %e, id = %e.id(), "request failed"),
+            _ => {}
         }
         let message = match e {
             NexusError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -48,6 +56,9 @@ impl IntoResponse for ApiError {
             }
             NexusError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
                 "The item no longer exists on disk".to_string()
+            }
+            NexusError::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                "An item with this name is already there".to_string()
             }
             other => other.to_string(),
         };

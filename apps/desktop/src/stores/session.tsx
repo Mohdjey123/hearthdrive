@@ -88,3 +88,18 @@ export function useSession() {
   if (!ctx) throw new Error('useSession outside SessionProvider')
   return ctx
 }
+
+/** What the signed-in person's role lets them do on this computer, as the
+ *  service decides it (`role_allows`): pages leave out, and do not ask for,
+ *  what it would refuse. Paired devices count as people of their role. */
+export function useRole() {
+  const { phase } = useSession()
+  const role = phase.kind === 'ready' ? phase.me.role : null
+  return {
+    role,
+    /** Owners and administrators: people, devices, rules and settings. */
+    manages: role === 'owner' || role === 'administrator',
+    /** Everyone who may change files, which viewers may not. */
+    writes: role !== null && role !== 'viewer' && role !== 'restricted',
+  }
+}

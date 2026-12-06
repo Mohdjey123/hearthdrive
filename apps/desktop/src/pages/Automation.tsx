@@ -6,6 +6,7 @@ import {
   type StorageRoot, type StorageRoom, type StorageSuggestion,
 } from '../services/api'
 import { useResource } from '../hooks/useResource'
+import { useRole } from '../stores/session'
 import { followJob, useJobFor } from '../hooks/useJobs'
 import { JobProgress } from '../components/JobProgress'
 import { navigate } from '../hooks/useRoute'
@@ -80,10 +81,12 @@ function RuleProgress({ rule }: { rule: Rule }) {
 }
 
 export function Automation() {
-  const rules = useResource(() => rulesApi.list(), [])
+  // Only owners and administrators may see or set up rules.
+  const { manages } = useRole()
+  const rules = useResource(() => (manages ? rulesApi.list() : Promise.resolve([] as Rule[])), [manages])
   const roots = useResource(() => fileApi().roots(), [])
   const devices = useResource(() => api.devices().catch(() => [] as Device[]), [])
-  const suggestions = useResource(() => rulesApi.suggestions(), [])
+  const suggestions = useResource(() => (manages ? rulesApi.suggestions() : Promise.resolve([])), [manages])
   const [editing, setEditing] = useState<{ id?: string; draft: RuleDraft } | null>(null)
   const [previewing, setPreviewing] = useState<Rule | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -139,7 +142,7 @@ export function Automation() {
       <PageHeader
         title="Automation"
         subtitle="Rules tidy files by themselves: sort paperwork, file photos by date, clear out old downloads or copy new files to another device."
-        actions={
+        actions={manages &&
           <Button variant="primary" icon={<Plus className="size-3.5" />} disabled={!firstRoot}
             onClick={() => setEditing({ draft: { name: '', trigger: 'added', root_id: firstRoot, path: '', when: { subfolders: true }, then: { type: 'move', folder: '' } } })}>
             New rule
@@ -161,7 +164,13 @@ export function Automation() {
       )}
 
       <Panel title="Rules" padded={false}>
-        {rules.error ? (
+        {!manages ? (
+          <div className="p-4">
+            <EmptyState icon={<Wand2 className="size-5" />} title="Rules are set up by an owner or administrator">
+              Ask one of them to add a rule, for example to sort paperwork or file photos by date.
+            </EmptyState>
+          </div>
+        ) : rules.error ? (
           <div className="p-4"><ErrorNote>{rules.error.message}</ErrorNote></div>
         ) : !rules.data ? (
           <div className="p-4"><Spinner /></div>

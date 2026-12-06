@@ -4,7 +4,7 @@ pub type Result<T, E = NexusError> = std::result::Result<T, E>;
 /// variant onto an HTTP status and a stable machine-readable code.
 #[derive(Debug, thiserror::Error)]
 pub enum NexusError {
-    #[error("{0} not found")]
+    #[error("{} not found", upper_first(.0))]
     NotFound(String),
     #[error("{0}")]
     InvalidInput(String),
@@ -14,18 +14,18 @@ pub enum NexusError {
     Conflict(String),
     #[error("{0}")]
     PermissionDenied(String),
-    #[error("authentication required")]
+    #[error("Sign in to continue")]
     Unauthorized,
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
     InsufficientStorage(String),
-    #[error("too many attempts; try again in a few minutes")]
+    #[error("Too many attempts; try again in a few minutes")]
     RateLimited,
     /// A paired device could not be reached or answered badly.
     #[error("{0}")]
     PeerUnreachable(String),
-    #[error("database error: {0}")]
+    #[error("Database error: {0}")]
     Database(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -70,6 +70,16 @@ impl NexusError {
 
     pub fn internal(msg: impl ToString) -> Self {
         Self::Internal(msg.to_string())
+    }
+}
+
+/// "file" becomes "File", so messages start with a capital wherever the
+/// name of what is missing comes from.
+fn upper_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 

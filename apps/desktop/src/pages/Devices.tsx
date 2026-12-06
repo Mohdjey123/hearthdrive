@@ -4,6 +4,7 @@ import {
 } from 'lucide-react'
 import { api, isMobile, thisDevice, type Device, type NearbyDevice, type NetworkInfo, type Role, type StorageRoot } from '../services/api'
 import { useResource } from '../hooks/useResource'
+import { useRole } from '../stores/session'
 import { navigate } from '../hooks/useRoute'
 import { formatBytes, formatRelative } from '../lib/format'
 import { FingerprintText, InviteModal, JoinModal, RequestCard, describeHint, routeParts } from '../components/Pairing'
@@ -521,7 +522,13 @@ function NearbyPanel({ onPair }: { onPair: (link: string) => void }) {
 
 export function Devices() {
   const devices = useResource(() => api.devices(), [], (e) => e.type.startsWith('device.') || e.type === 'network.changed', 'devices')
-  const requests = useResource(() => api.pairingRequests().catch(() => []), [], (e) => e.type.startsWith('pairing.') || e.type.startsWith('device.'))
+  // Only owners and administrators may approve devices.
+  const { manages } = useRole()
+  const requests = useResource(
+    () => (manages ? api.pairingRequests().catch(() => []) : Promise.resolve([])),
+    [manages],
+    (e) => e.type.startsWith('pairing.') || e.type.startsWith('device.'),
+  )
   const [inviting, setInviting] = useState(false)
   // `#/devices?join=1` opens the join dialog straight away.
   const [joining, setJoining] = useState(() => new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('join') === '1')

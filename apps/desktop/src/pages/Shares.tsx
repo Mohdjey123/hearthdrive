@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy, FolderOpen, Link2, Lock, Monitor, Pencil, Settings2, Share2, ShieldAlert, ShieldCheck, Trash2, User, Users } from 'lucide-react'
 import { api, fileApi, isMobile, peerPrefix, thisDevice, type SharedFolder, type ShareLink } from '../services/api'
 import { navigate } from '../hooks/useRoute'
-import { useSession } from '../stores/session'
+import { useRole, useSession } from '../stores/session'
 import { AccessBadge, ACCESS, ShareFolderDialog } from '../components/FolderSharing'
 import { GroupsSection } from '../components/Groups'
 import { UploadLinksSection } from '../components/UploadLinks'
@@ -277,7 +277,9 @@ function SharedFolders({ version }: { version: number }) {
 const PAGE_DOWNLOAD = 'https://github.com/Mohdjey123/hearthdrive/releases/latest'
 
 function ServiceSettings() {
-  const services = useResource(() => api.shareServices(), [])
+  // Only those who may make links see the link services.
+  const { writes } = useRole()
+  const services = useResource(() => (writes ? api.shareServices() : Promise.resolve(null)), [writes])
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState('')
   const [send, setSend] = useState('')
@@ -356,11 +358,13 @@ function ServiceSettings() {
 export function Shares() {
   const { phase } = useSession()
   const manager = phase.kind === 'ready' && (phase.me.role === 'owner' || phase.me.role === 'administrator')
+  // Viewers make no links here; links on paired computers follow their own rules.
+  const { writes } = useRole()
   const devices = useResource(() => api.devices(), [], (e) => e.type.startsWith('device.'))
   const peers = (devices.data ?? []).filter((d) => !d.is_local && d.online)
   const [version, setVersion] = useState(0)
   const sources: Source[] = [
-    ...(isMobile() ? [] : [{ id: '', name: `This ${thisDevice()}` }]),
+    ...(isMobile() || !writes ? [] : [{ id: '', name: `This ${thisDevice()}` }]),
     ...peers.map((d) => ({ id: d.id, name: d.name })),
   ]
   return (
@@ -375,12 +379,14 @@ export function Shares() {
           <SharedWithYou />
           {manager && <SharedFolders version={version} />}
           {manager && <GroupsSection onChanged={() => setVersion((v) => v + 1)} />}
-          <UploadLinksSection />
+          {writes && <UploadLinksSection />}
         </div>
       )}
       {!isMobile() && <h2 className={heading}>Links</h2>}
       {devices.loading && !devices.data ? (
         <Spinner />
+      ) : sources.length === 0 && !writes ? (
+        <p className="px-1 text-[12.5px] text-subtle">You can view and download files here; links are made by people who may change them.</p>
       ) : sources.length === 0 ? (
         <EmptyState icon={<Link2 className="size-8" />} title="No computer to share from">
           Pair this phone with a computer that runs HearthDrive, then share its files from Files.

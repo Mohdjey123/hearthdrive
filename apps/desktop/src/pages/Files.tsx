@@ -447,6 +447,22 @@ export function Files({ route }: { route: Route }) {
   const [tag, setTag] = useState('')
   const [fetching, setFetching] = useState(false)
   const filtered = !!kind || !!when || availableOnly || !!tag
+  const clearSearch = () => {
+    setQuery('')
+    setKind('')
+    setWhen('')
+    setAvailableOnly(false)
+    setTag('')
+  }
+  // Going to another folder (a found folder, the path above, Back) ends the
+  // search, filters included: otherwise the results stayed under its name.
+  const place = ['device', 'root', 'path'].map((k) => route.params.get(k) ?? '').join('|')
+  const lastPlace = useRef(place)
+  useEffect(() => {
+    if (lastPlace.current === place) return
+    lastPlace.current = place
+    clearSearch()
+  }, [place])
   const [copying, setCopying] = useState(false)
   const [sharing, setSharing] = useState<FileEntry | null>(null)
   const [sharingFolder, setSharingFolder] = useState<FileEntry | null>(null)
@@ -610,7 +626,7 @@ export function Files({ route }: { route: Route }) {
 
   const open = (f: FileEntry) => {
     if (f.is_dir) {
-      setQuery('')
+      clearSearch()
       navigate('files', { device: deviceOf(f) || undefined, root: f.root_id, path: f.relative_path })
     } else setPreview(f)
   }
@@ -1318,7 +1334,12 @@ function FileDialogs({ fapi, kind, root, path, items, onClose, onDone }: {
     setName(kind === 'rename' && items[0] ? items[0].filename : kind === 'folder' ? 'New folder' : '')
   }, [kind])
 
+  // Enter and a click, or a double click, come before the button is drawn
+  // as busy: the second must not make the folder (or the change) again.
+  const running = useRef(false)
   const run = async (fn: () => Promise<string>) => {
+    if (running.current) return
+    running.current = true
     setBusy(true)
     setError('')
     try {
@@ -1327,6 +1348,8 @@ function FileDialogs({ fapi, kind, root, path, items, onClose, onDone }: {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setBusy(false)
+    } finally {
+      running.current = false
     }
   }
 

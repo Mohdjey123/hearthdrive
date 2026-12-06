@@ -294,7 +294,7 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
 }
 
 pub fn router(state: SharedState, ui_dir: Option<PathBuf>) -> Router {
-    let api = api_routes(state.clone());
+    let api = api_routes(state.clone()).layer(middleware::map_response(plain_refusals));
 
     let mut app = Router::new().nest("/api/v1", api);
     if let Some(dir) = ui_dir {
@@ -332,6 +332,52 @@ pub fn router(state: SharedState, ui_dir: Option<PathBuf>) -> Router {
         ))
         .layer(middleware::from_fn_with_state(state, host_guard))
         .layer(TraceLayer::new_for_http())
+}
+
+/// axum answers a request it cannot read (a wrong query string or body, a
+/// body too large, a method the address does not take) in plain text, where
+/// every other refusal is the JSON of [`error::ApiError`] with an HD code
+/// people can look up. This gives those the same form, keeping the status.
+async fn plain_refusals(res: Response) -> Response {
+    let status = res.status();
+    let kind = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    // A refused method has no body at all; other empty answers are left be.
+    let plain = kind.is_some_and(|v| v.starts_with("text/plain")) || (kind.is_none() && status == StatusCode::METHOD_NOT_ALLOWED);
+    if !status.is_client_error() || !plain {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let text = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let message = match status {
+        StatusCode::METHOD_NOT_ALLOWED => "This address does not take this kind of request".to_string(),
+        StatusCode::PAYLOAD_TOO_LARGE => "What was sent is too large".to_string(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "Send this as JSON (Content-Type: application/json)".to_string(),
+        _ => readable_refusal(text.trim()),
+    };
+    let e = nexus_common::NexusError::InvalidInput(message);
+    let json = serde_json::json!({ "error": { "code": e.code(), "id": e.id(), "message": e.to_string() } });
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    Response::from_parts(parts, axum::body::Body::from(json.to_string()))
+}
+
+/// "Failed to deserialize query string: missing field `root_id`" becomes
+/// "The address is not right: missing field `root_id`".
+fn readable_refusal(text: &str) -> String {
+    const KNOWN: &[(&str, &str)] = &[
+        ("Failed to deserialize query string: ", "The address is not right: "),
+        ("Failed to deserialize the JSON body into the target type: ", "What was sent is not right: "),
+        ("Failed to parse the request body as JSON: ", "What was sent is not JSON: "),
+        ("Invalid URL: ", "The address is not right: "),
+        ("Failed to deserialize form: ", "What was sent is not right: "),
+    ];
+    for (from, to) in KNOWN {
+        if let Some(rest) = text.strip_prefix(from) {
+            return format!("{to}{rest}");
+        }
+    }
+    text.to_string()
 }
 
 /// The web interface: the page itself is checked every time, so an update
