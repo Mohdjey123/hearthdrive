@@ -40,13 +40,14 @@ impl IntoResponse for ApiError {
             NexusError::Database(_) | NexusError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         match e {
-            // Expected on some computers or for some files (no ffmpeg, a
-            // picture that cannot be read, a full disk): worth noting, not a
-            // fault in HearthDrive. Another device out of reach is not logged.
+            // Expected on some computers or for some files: not a fault in
+            // HearthDrive. A picture that cannot be read or a computer without
+            // ffmpeg is asked about again with every look, so it is only
+            // noted; a full disk is worth a warning. Another device out of
+            // reach is not logged.
             NexusError::PeerUnreachable(_) => {}
-            NexusError::Unavailable(_) | NexusError::InsufficientStorage(_) => {
-                tracing::warn!(error = %e, id = %e.id(), "request not possible");
-            }
+            NexusError::Unavailable(_) => tracing::info!(error = %e, id = %e.id(), "request not possible"),
+            NexusError::InsufficientStorage(_) => tracing::warn!(error = %e, id = %e.id(), "request not possible"),
             _ if status.is_server_error() => tracing::error!(error = %e, id = %e.id(), "request failed"),
             _ => {}
         }

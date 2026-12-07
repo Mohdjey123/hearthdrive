@@ -130,19 +130,22 @@ impl Database {
     fn document_query_joined(&self, select: &str, join: &str, f: &DocFilter) -> QueryBuilder<Sqlite> {
         let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
             "SELECT {select} FROM files f LEFT JOIN doc_meta dm ON dm.file_id = f.id \
-             LEFT JOIN doc_state ds ON ds.file_id = f.id{join} WHERE f.is_dir = 0 AND ("
+             LEFT JOIN doc_state ds ON ds.file_id = f.id{join} WHERE f.is_dir = 0 AND f.id IN ("
         ));
-        q.push("lower(f.extension) IN (");
+        // Documents by their kind or by a tag, each found through its index.
+        // Written as "kind OR tag" it read every file instead: seconds per
+        // page with many people at once.
+        q.push("SELECT id FROM files WHERE is_dir = 0 AND lower(extension) IN (");
         let mut sep = q.separated(", ");
         for e in DOCUMENT_EXTENSIONS {
             sep.push_bind(*e);
         }
-        sep.push_unseparated(") OR f.id IN (SELECT file_id FROM file_tags WHERE tag IN (");
+        sep.push_unseparated(") UNION SELECT file_id FROM file_tags WHERE tag IN (");
         let mut sep = q.separated(", ");
         for t in DOCUMENT_TAGS {
             sep.push_bind(*t);
         }
-        sep.push_unseparated(")))");
+        sep.push_unseparated("))");
         if let Some(roots) = &f.roots {
             if roots.is_empty() {
                 q.push(" AND 0");

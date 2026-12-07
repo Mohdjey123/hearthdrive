@@ -133,12 +133,16 @@ impl Directory {
 }
 
 async fn view_of(s: &AppState, dir: &Directory, roots: &HashMap<String, StorageRoot>, folder: SharedFolder) -> ApiResult<FolderView> {
-    let root = roots.get(&folder.root_id).ok_or_else(|| NexusError::NotFound("Storage location".into()))?;
     let file_id = if folder.path.is_empty() {
         None
     } else {
         s.db.get_file_by_path(&folder.root_id, &folder.path).await?.filter(|f| f.is_dir).map(|f| f.id)
     };
+    view_with(dir, roots, folder, file_id)
+}
+
+fn view_with(dir: &Directory, roots: &HashMap<String, StorageRoot>, folder: SharedFolder, file_id: Option<String>) -> ApiResult<FolderView> {
+    let root = roots.get(&folder.root_id).ok_or_else(|| NexusError::NotFound("Storage location".into()))?;
     Ok(FolderView {
         id: folder.id,
         root: RootSummary::from(root),
@@ -167,9 +171,23 @@ pub async fn list(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Jso
     require_manager(&user)?;
     let dir = Directory::load(&s).await?;
     let roots = roots_by_id(&s).await?;
+    let folders = s.db.list_shared_folders().await?;
+    // The folders' ids, one question per storage location rather than one
+    // per folder: with many shared folders and people that took seconds.
+    let mut paths: HashMap<&str, Vec<String>> = HashMap::new();
+    for f in folders.iter().filter(|f| !f.path.is_empty()) {
+        paths.entry(f.root_id.as_str()).or_default().push(f.path.clone());
+    }
+    let mut ids: HashMap<(String, String), String> = HashMap::new();
+    for (root, list) in paths {
+        for (path, id) in s.db.folder_ids(root, &list).await? {
+            ids.insert((root.to_string(), path.to_lowercase()), id);
+        }
+    }
     let mut out = Vec::new();
-    for folder in s.db.list_shared_folders().await? {
-        out.push(view_of(&s, &dir, &roots, folder).await?);
+    for folder in folders {
+        let file_id = ids.remove(&(folder.root_id.clone(), folder.path.to_lowercase()));
+        out.push(view_with(&dir, &roots, folder, file_id)?);
     }
     Ok(Json(out))
 }

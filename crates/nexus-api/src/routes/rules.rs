@@ -104,6 +104,7 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(body): Js
     allowed(&user)?;
     let rule = build(&s, &user, body, None).await?;
     s.db.save_rule(&rule).await?;
+    forget_suggestions(&s);
     audit(&s, &user, "rule.created", Some(&rule.name)).await;
     Ok((StatusCode::CREATED, Json(view(&s, rule).await)))
 }
@@ -123,6 +124,7 @@ pub async fn update(
         s.db.reset_rule(&id).await?;
     }
     s.db.save_rule(&rule).await?;
+    forget_suggestions(&s);
     audit(&s, &user, "rule.changed", Some(&rule.name)).await;
     Ok(Json(view(&s, rule).await))
 }
@@ -132,6 +134,7 @@ pub async fn remove(State(s): State<SharedState>, user: AuthUser, Path(id): Path
     allowed(&user)?;
     let rule = s.db.get_rule(&id).await?;
     s.db.delete_rule(&id).await?;
+    forget_suggestions(&s);
     audit(&s, &user, "rule.deleted", Some(&rule.name)).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -168,7 +171,7 @@ pub async fn preview_draft(State(s): State<SharedState>, user: AuthUser, Json(bo
     Ok(Json(automation::preview(&s, &rule).await?))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct Suggestion {
     /// Stable, so people can dismiss one.
     id: String,
@@ -211,8 +214,31 @@ const SORTED_TAGS: &[(&str, &str)] = &[
 ];
 
 /// `GET /storage/suggestions`: where things could go, and what to tidy.
+/// Suggestions per device, kept for a while: they take a dozen questions
+/// to the database per storage location, which with many people at once
+/// took seconds, and they do not need to be up to the second.
+type Kept = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<Suggestion>)>>;
+static SUGGESTED: std::sync::LazyLock<Kept> = std::sync::LazyLock::new(Default::default);
+const KEEP_SUGGESTIONS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Rules changed: what is suggested is worked out again.
+fn forget_suggestions(s: &SharedState) {
+    SUGGESTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&s.node.device_id);
+}
+
 pub async fn suggestions(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Json<Vec<Suggestion>>> {
     allowed(&user)?;
+    if let Some((at, kept)) = SUGGESTED.lock().unwrap_or_else(|e| e.into_inner()).get(&s.node.device_id)
+        && at.elapsed() < KEEP_SUGGESTIONS
+    {
+        return Ok(Json(kept.clone()));
+    }
+    let out = suggest(&s).await?;
+    SUGGESTED.lock().unwrap_or_else(|e| e.into_inner()).insert(s.node.device_id.clone(), (std::time::Instant::now(), out.clone()));
+    Ok(Json(out))
+}
+
+async fn suggest(s: &SharedState) -> ApiResult<Vec<Suggestion>> {
     let here = s.node.device_id.clone();
     let roots: Vec<_> = s.db.list_roots().await?.into_iter().filter(|r| r.device_id == here && r.enabled).collect();
     let drives = tokio::task::spawn_blocking(nexus_storage::drives::list_drives).await.unwrap_or_default();
@@ -324,5 +350,5 @@ pub async fn suggestions(State(s): State<SharedState>, user: AuthUser) -> ApiRes
         }
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.bytes));
-    Ok(Json(out))
+    Ok(out)
 }

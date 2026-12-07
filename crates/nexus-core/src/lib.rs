@@ -115,7 +115,10 @@ pub fn init_logging(data_dir: &Path) -> anyhow::Result<tracing_appender::non_blo
     let (file_writer, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::daily(&log_dir, "nexus-service.log"));
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,notify=warn")))
+        // sqlx warns about every statement over a second, which a busy
+        // household does all the time, and lofty about each odd tag in a
+        // music or video file: neither is something to act on.
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=error,notify=warn,lofty=error")))
         .with(fmt::layer().with_target(false))
         .with(fmt::layer().with_ansi(false).with_writer(file_writer))
         .try_init()

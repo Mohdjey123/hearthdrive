@@ -358,13 +358,13 @@ function ServiceSettings() {
 export function Shares() {
   const { phase } = useSession()
   const manager = phase.kind === 'ready' && (phase.me.role === 'owner' || phase.me.role === 'administrator')
-  // Viewers make no links here; links on paired computers follow their own rules.
   const { writes } = useRole()
   const devices = useResource(() => api.devices(), [], (e) => e.type.startsWith('device.'))
   const peers = (devices.data ?? []).filter((d) => !d.is_local && d.online)
   const [version, setVersion] = useState(0)
-  const sources: Source[] = [
-    ...(isMobile() || !writes ? [] : [{ id: '', name: `This ${thisDevice()}` }]),
+  // Links are listed only for people who may change files, on every device.
+  const sources: Source[] = !writes ? [] : [
+    ...(isMobile() ? [] : [{ id: '', name: `This ${thisDevice()}` }]),
     ...peers.map((d) => ({ id: d.id, name: d.name })),
   ]
   return (

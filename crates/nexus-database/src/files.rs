@@ -512,6 +512,18 @@ impl Database {
         .await?)
     }
 
+    /// The ids of these folders, by their path as given (folders not there are left out).
+    pub async fn folder_ids(&self, root_id: &str, paths: &[String]) -> Result<Vec<(String, String)>> {
+        let list = serde_json::to_string(paths).map_err(NexusError::internal)?;
+        Ok(sqlx::query_as(
+            "SELECT j.value, f.id FROM json_each(?) j CROSS JOIN files f ON f.root_id = ? AND f.relative_path = j.value AND f.is_dir = 1",
+        )
+        .bind(list)
+        .bind(root_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn get_file_by_path(&self, root_id: &str, rel: &str) -> Result<Option<FileEntry>> {
         Ok(sqlx::query_as::<_, FileEntry>(AssertSqlSafe(format!(
             "SELECT {FILE_COLUMNS} FROM files WHERE root_id = ? AND relative_path = ?"
