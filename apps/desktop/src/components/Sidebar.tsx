@@ -217,6 +217,7 @@ export function BottomNav({ current }: { current: Page }) {
           <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => closeSheet()} />
           <div
             role="dialog"
+            aria-modal="true"
             aria-label="More"
             className="sheet-up safe-bottom absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line bg-panel px-3 pt-2 pb-3"
           >
