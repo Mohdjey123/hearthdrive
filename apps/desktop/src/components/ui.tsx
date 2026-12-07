@@ -1,6 +1,7 @@
 import { Children, useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { formatBytes } from '../lib/format'
+import { isTouch } from '../services/api'
 import { ErrorText } from './ErrorText'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
@@ -268,6 +269,9 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
   }, [ref, active])
 }
 
+/** Counts dialogs opened, to tell their history entries apart. */
+let openDialogs = 0
+
 export function Modal({ title, open, onClose, children, footer, wide }: {
   title: ReactNode
   open: boolean
@@ -319,6 +323,24 @@ export function Modal({ title, open, onClose, children, footer, wide }: {
       window.removeEventListener('keydown', onKey)
       // Give the focus back to whatever opened the dialog.
       if (opener && document.contains(opener)) opener.focus({ preventScroll: true })
+    }
+  }, [open])
+  // Android's Back button steps back through the web view's history, which
+  // changed the page behind an open dialog. On touch devices the dialog has
+  // its own history entry, so Back closes it (the top one, when one opened
+  // another). Closed any other way, it steps back over that entry, unless
+  // the dialog led to another page, whose entry is the current one then.
+  useEffect(() => {
+    if (!open || !isTouch()) return
+    const id = ++openDialogs
+    history.pushState({ dialog: id }, '')
+    const onPop = () => {
+      if (history.state?.dialog !== id) closeRef.current()
+    }
+    window.addEventListener('popstate', onPop)
+    return () => {
+      window.removeEventListener('popstate', onPop)
+      if (history.state?.dialog === id) history.back()
     }
   }, [open])
   if (!open) return null
