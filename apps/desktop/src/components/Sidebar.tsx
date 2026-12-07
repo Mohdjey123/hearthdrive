@@ -7,7 +7,7 @@ import { useTransfers } from '../stores/transfers'
 import { useSession } from '../stores/session'
 import { api, isMobile } from '../services/api'
 import { useResource } from '../hooks/useResource'
-import { cx, StatusDot } from './ui'
+import { cx, StatusDot, useInertOutside } from './ui'
 import { hasTitleBar } from './TitleBar'
 import { useSheetOpen } from './Toasts'
 
@@ -132,6 +132,8 @@ export function BottomNav({ current }: { current: Page }) {
   // (which steps back through the web view's history) closes it first.
   // Closing it any other way steps back over that entry, then runs `after`.
   const after = useRef<(() => void) | null>(null)
+  const sheet = useRef<HTMLDivElement>(null)
+  useInertOutside(sheet, open)
   const openSheet = () => {
     history.pushState({ moreSheet: true }, '')
     setOpen(true)
@@ -182,7 +184,7 @@ export function BottomNav({ current }: { current: Page }) {
         />
       </nav>
       {open && (
-        <div className="fixed inset-0 z-40 md:hidden" role="presentation">
+        <div ref={sheet} className="fixed inset-0 z-40 md:hidden" role="presentation">
           <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => closeSheet()} />
           <div
             role="dialog"

@@ -1,4 +1,4 @@
-import { Children, useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { Children, useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { formatBytes } from '../lib/format'
 import { ErrorText } from './ErrorText'
@@ -245,6 +245,29 @@ export function ErrorNote({ children }: { children: ReactNode }) {
   )
 }
 
+/**
+ * While `active`, the rest of the page is inert: it cannot be tapped, focused
+ * or reached with a screen reader, as with a native modal dialog. aria-modal
+ * alone does not hide it from Android's web view, where TalkBack could move
+ * behind the dialog. What is marked `data-stays-active` (messages) is left as
+ * it is.
+ */
+export function useInertOutside(ref: RefObject<HTMLElement | null>, active: boolean) {
+  useEffect(() => {
+    const el = ref.current
+    if (!active || !el) return
+    const changed: HTMLElement[] = []
+    for (let node: HTMLElement | null = el; node && node !== document.body; node = node.parentElement) {
+      for (const other of node.parentElement?.children ?? []) {
+        if (other === node || !(other instanceof HTMLElement) || other.inert || other.hasAttribute('data-stays-active')) continue
+        other.inert = true
+        changed.push(other)
+      }
+    }
+    return () => changed.forEach((other) => { other.inert = false })
+  }, [ref, active])
+}
+
 export function Modal({ title, open, onClose, children, footer, wide }: {
   title: ReactNode
   open: boolean
@@ -255,6 +278,7 @@ export function Modal({ title, open, onClose, children, footer, wide }: {
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const titleId = useId()
+  useInertOutside(ref, open)
   // The latest onClose, without making the effect below depend on it:
   // callers pass a new function on every render, and re-running the effect
   // would move the focus back to the first field while someone is typing.

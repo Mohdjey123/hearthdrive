@@ -109,6 +109,7 @@ export function Toasts() {
   )
   return (
     <div
+      data-stays-active
       className={cx(
         'pointer-events-none fixed inset-x-4 bottom-20 z-[60] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-80',
         aboveSheet && 'toasts-top',
