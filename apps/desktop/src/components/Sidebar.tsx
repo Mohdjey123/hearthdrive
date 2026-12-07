@@ -134,8 +134,12 @@ export function BottomNav({ current }: { current: Page }) {
   const after = useRef<(() => void) | null>(null)
   const sheet = useRef<HTMLDivElement>(null)
   useInertOutside(sheet, open)
+  // When the sheet opened: the second tap of a double tap on More lands on
+  // the backdrop, and must not close it again.
+  const openedAt = useRef(0)
   const openSheet = () => {
     history.pushState({ moreSheet: true }, '')
+    openedAt.current = Date.now()
     setOpen(true)
   }
   const closeSheet = (then?: () => void) => {
@@ -185,7 +189,7 @@ export function BottomNav({ current }: { current: Page }) {
       </nav>
       {open && (
         <div ref={sheet} className="fixed inset-0 z-40 md:hidden" role="presentation">
-          <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => closeSheet()} />
+          <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => Date.now() - openedAt.current > 400 && closeSheet()} />
           <div
             role="dialog"
             aria-label="More"
