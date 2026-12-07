@@ -134,12 +134,25 @@ export function BottomNav({ current }: { current: Page }) {
   const after = useRef<(() => void) | null>(null)
   const sheet = useRef<HTMLDivElement>(null)
   useInertOutside(sheet, open)
-  // When the sheet opened: the second tap of a double tap on More lands on
-  // the backdrop, and must not close it again.
+  // The second tap of a double tap on More ends on the sheet (its last row
+  // lies over the More tab) and is ignored: a click on the sheet counts only
+  // when its press began on the sheet, and not within moments of it opening.
+  // Pointer events carry the time of the touch itself, unlike clicks, which
+  // can be handled late while the first opening keeps the page busy.
+  // A click with no press (a keyboard, a screen reader) always counts.
   const openedAt = useRef(0)
+  const press = useRef<{ at: number; onSheet: boolean } | null>(null)
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      press.current = { at: e.timeStamp, onSheet: !!sheet.current?.contains(e.target as Node) }
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [])
   const openSheet = () => {
     history.pushState({ moreSheet: true }, '')
-    openedAt.current = Date.now()
+    openedAt.current = performance.now()
+    press.current = null
     setOpen(true)
   }
   const closeSheet = (then?: () => void) => {
@@ -188,8 +201,20 @@ export function BottomNav({ current }: { current: Page }) {
         />
       </nav>
       {open && (
-        <div ref={sheet} className="fixed inset-0 z-40 md:hidden" role="presentation">
-          <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => Date.now() - openedAt.current > 400 && closeSheet()} />
+        <div
+          ref={sheet}
+          className="fixed inset-0 z-40 md:hidden"
+          role="presentation"
+          onClickCapture={(e) => {
+            const p = press.current
+            press.current = null
+            if (p && (!p.onSheet || p.at - openedAt.current < 400)) {
+              e.stopPropagation()
+              e.preventDefault()
+            }
+          }}
+        >
+          <button aria-label="Close More" className="absolute inset-0 bg-black/45" onClick={() => closeSheet()} />
           <div
             role="dialog"
             aria-label="More"
