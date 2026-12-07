@@ -150,6 +150,8 @@ class MainActivity : TauriActivity() {
     // Android 12+ stretches the whole view when a list is pulled past its
     // end, which moved the bottom bar with it. The page scrolls its own lists.
     webView.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+    // The web view can be tapped, so screen readers want a name for it.
+    webView.contentDescription = "HearthDrive"
     webView.addJavascriptInterface(Bridge(), "NexusAndroid")
   }
 

@@ -331,7 +331,10 @@ pub fn router(state: SharedState, ui_dir: Option<PathBuf>) -> Router {
             HeaderValue::from_static(UI_CSP),
         ))
         .layer(middleware::from_fn_with_state(state, host_guard))
-        .layer(TraceLayer::new_for_http())
+        // Refusals are logged by `error::ApiError` at a level that fits them
+        // (no ffmpeg, a picture that cannot be read: not errors); the layer's
+        // own line for every 5xx would log them all again as errors.
+        .layer(TraceLayer::new_for_http().on_failure(tower_http::trace::DefaultOnFailure::new().level(tracing::Level::DEBUG)))
 }
 
 /// axum answers a request it cannot read (a wrong query string or body, a
