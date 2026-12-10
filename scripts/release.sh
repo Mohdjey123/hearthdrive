@@ -5,6 +5,10 @@
 #   scripts/release.sh 1.2.3 [notes.md] --beta     a beta
 #   scripts/release.sh 1.2.3 [notes.md] --local    build here instead
 #
+# Numbers: new features go up the middle number (1.1.0, 1.2.0), releases
+# with only fixes the last (1.1.1). GitHub shows them as "HearthDrive 1.1 ·
+# 8 December 2026", leaving out a trailing .0.
+#
 # Normally (the working tree must be clean, on the branch to release from):
 # 1. Sets the version everywhere (Cargo, the app, Android's version code)
 #    and keeps the notes as docs/releases/<version>.md.

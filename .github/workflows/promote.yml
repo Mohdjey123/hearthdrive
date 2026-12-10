@@ -79,4 +79,8 @@ jobs:
           PRODUCT="$(jq -r .productName apps/desktop/src-tauri/tauri.conf.json)"
           NOTES=(--notes "$PRODUCT $VERSION")
           [ -f "docs/releases/$VERSION.md" ] && NOTES=(--notes-file "docs/releases/$VERSION.md")
-          gh release create "v$VERSION" --target "$(git rev-parse HEAD)" --latest --title "$PRODUCT $VERSION" "${NOTES[@]}" out/*
+          # Titles read like "HearthDrive 1.2 · 8 December 2026": a trailing .0
+          # is left out (the tag keeps it: devices build download links from it).
+          TITLE="$PRODUCT ${VERSION%.0}"
+          DATE="$(date -u '+%-d %B %Y')"
+          gh release create "v$VERSION" --target "$(git rev-parse HEAD)" --latest --title "$TITLE · $DATE" "${NOTES[@]}" out/*
