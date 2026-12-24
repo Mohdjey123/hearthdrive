@@ -165,7 +165,8 @@ def browser_sign_in(p, a: Node):
             page.get_by_label(re.compile('user', re.I)).fill('owner')
             page.get_by_label(re.compile('password', re.I)).fill('not-the-password')
             page.keyboard.press('Enter')
-            page.wait_for_timeout(1200)
+            # An unoptimised build takes over a second to check a password.
+            page.wait_for_function("() => /incorrect|wrong|invalid|not /i.test(document.body.innerText)", timeout=10000)
             body = page.inner_text('body').lower()
             assert 'incorrect' in body or 'wrong' in body or 'invalid' in body or 'not' in body, body[:300]
             page.screenshot(path=str(SHOTS / 'browser-wrong-password.png'))
@@ -179,7 +180,7 @@ def browser_sign_in(p, a: Node):
         browser.close()
 
 
-def interactions(p, a: Node, root: str):
+def interactions(p, a: Node, b: Node, root: str):
     """A few real clicks: open a folder, search, open a file's menu."""
     browser = p.chromium.launch(channel='msedge')
     try:
@@ -208,6 +209,52 @@ def interactions(p, a: Node, root: str):
             page.wait_for_timeout(1500)
             assert 'invoice.pdf' in page.inner_text('body')
             assert not errors, errors
+        up = OUT / 'work' / 'to-upload'
+        up.mkdir(parents=True)
+        small = [up / f'note {i:03}.txt' for i in range(250)]
+        for i, f in enumerate(small):
+            f.write_bytes(f'note {i} '.encode() * (i * 7 % 900))
+        fixtures.random_file(up / 'video.bin', 45_000_000, 9)
+        sent = []
+        page.on('request', lambda r: '/files/' in r.url and r.method in ('POST', 'PUT') and sent.append(r.url.split('/files/')[-1]))
+        for where, node, device in (('this computer', a, ''), ('another device', b, f'device={b.device_id}&')):
+            with R.check('ui', f'upload many small files and a large one to {where}', 'happy') as c:
+                disk = OUT / 'work' / ('data-a' if node is a else 'data-b')
+                to = node.call('GET', '/storage/roots')[0]['id']
+                node.call('POST', '/files/folder', {'root_id': to, 'path': '', 'name': 'Uploads'})
+                page.goto(f'{a.base}/#/files?{device}root={to}&path=Uploads')
+                page.wait_for_load_state('networkidle')
+                sent.clear()
+                t = time.time()
+                page.set_input_files('input[type=file][multiple]', [*small, up / 'video.bin'])
+                there = lambda: sorted(p.name for p in (disk / 'Uploads').iterdir() if p.is_file() and not p.name.startswith('.'))
+                wait_for(lambda: len(there()) >= 251, 60, 0.1, 'the uploads')
+                took = time.time() - t
+                page.wait_for_timeout(500)
+                c.detail = f'{took:.1f} s, {len(sent)} requests'
+                assert there() == sorted(p.name for p in up.iterdir()), 'names differ'
+                differ = [p.name for p in up.iterdir() if p.read_bytes() != (disk / 'Uploads' / p.name).read_bytes()]
+                assert not differ, differ[:5]
+                assert len(sent) < 60, f'{len(sent)} requests for 251 files'
+                assert not errors, errors
+        with R.check('ui', 'cancelling one of many small uploads leaves the others', 'edge'):
+            to = a.call('GET', '/storage/roots')[0]['id']
+            a.call('POST', '/files/folder', {'root_id': to, 'path': '', 'name': 'Cancelled'})
+            page.goto(f'{a.base}/#/files?root={to}&path=Cancelled')
+            page.wait_for_load_state('networkidle')
+            net = ctx.new_cdp_session(page)
+            slow = {'offline': False, 'latency': 0, 'downloadThroughput': -1, 'uploadThroughput': 20_000}
+            net.send('Network.enable')
+            net.send('Network.emulateNetworkConditions', slow)
+            page.set_input_files('input[type=file][multiple]', small[1:40])
+            page.goto(f'{a.base}/#/transfers')
+            page.get_by_role('button', name=re.compile('cancel', re.I)).last.click()
+            net.send('Network.emulateNetworkConditions', {**slow, 'uploadThroughput': -1})
+            there = lambda: sorted(p.name for p in (OUT / 'work' / 'data-a' / 'Cancelled').iterdir() if not p.name.startswith('.'))
+            wait_for(lambda: len(there()) >= 38, 30, 0.2, 'the others')
+            page.wait_for_timeout(1500)
+            left = there()
+            assert len(left) == 38 and set(left) < {f.name for f in small[1:40]}, left
         with R.check('ui', 'a page that does not exist falls back to the overview', 'edge'):
             page.goto(f'{a.base}/#/no-such-page?x=<script>')
             page.wait_for_timeout(1200)
@@ -251,7 +298,7 @@ def main():
         time.sleep(3)
         with sync_playwright() as p:
             browser_sign_in(p, a)
-            interactions(p, a, root)
+            interactions(p, a, b, root)
             if QUICK:
                 sweep(p, a, 'chromium', ['phone', 'desktop'], ['light'], True)
             else:

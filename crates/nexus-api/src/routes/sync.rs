@@ -30,6 +30,7 @@
 use super::audit;
 use super::files::{TreeItem, tree_of};
 use super::transfers::{Meta, Mover, Side, finish_job, peer_target};
+use super::pieces::{Outgoing, Tell, Told};
 use super::uploads::NewUpload;
 use crate::auth::AuthUser;
 use crate::error::ApiResult;
@@ -440,7 +441,8 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
     let local_name = s.node.hostname.clone();
     // Ops name paths by key; each side's entry knows how that side spells it.
     let real = |key: &str| local.get(key).or_else(|| remote.get(key)).map(|e| e.path.clone()).unwrap_or_else(|| key.to_string());
-    let send = |from: &Side, to: &Side, src: &Entry, rel: &str, name: Option<String>, replace: bool| {
+    let outgoing = |from: &Side, src: &Entry, name: Option<String>, replace: bool| {
+        let rel = &src.path;
         let (parent, file_name) = paths::split_parent(rel);
         let (src_root, src_base, dst_root, dst_base) = match from {
             Side::Local => (&pair.local_root_id, &pair.local_path, &pair.remote_root_id, &pair.remote_path),
@@ -465,14 +467,13 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
             modified_at: src.modified_at,
             make_parents: true,
         };
-        let job = job.clone();
-        let mover = &mover;
-        let (from, to) = (from.clone(), to.clone());
-        async move {
-            job.update(|i| i.current = Some(meta.filename.clone()));
-            mover.send_file(&job, &from, &meta, &to, req).await
-        }
+        Outgoing { src: meta, disk: None, req }
     };
+    // Changed files go together, several at a time. Everything else comes
+    // first: folders that must be there, copies kept of files about to be
+    // replaced, and removals.
+    let (files, work): (Vec<&Op>, Vec<&Op>) = work.into_iter().partition(|op| matches!(op, Op::Push(_) | Op::Pull(_)));
+    let mut kept_out: HashSet<&String> = HashSet::new();
 
     for op in work {
         if job.is_cancelled() {
@@ -481,27 +482,19 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
         let done = |job: &super::transfers::Job| job.update(|i| i.files_done += 1);
         let outcome: Result<()> = async {
             match op {
-                Op::Push(rel) => {
-                    let src = &local[rel];
-                    let placed = send(&Side::Local, &remote_side, src, &src.path, None, true).await?;
-                    let after = Entry { path: src.path.clone(), id: placed.id, is_dir: false, size: placed.size, modified_at: placed.modified_at, hash: placed.content_hash };
-                    changes.push((rel.clone(), Some((Some(src.fingerprint()), Some(after.fingerprint())))));
-                }
-                Op::Pull(rel) => {
-                    let src = &remote[rel];
-                    let placed = send(&remote_side, &Side::Local, src, &src.path, None, true).await?;
-                    let after = Entry { path: src.path.clone(), id: placed.id, is_dir: false, size: placed.size, modified_at: placed.modified_at, hash: placed.content_hash };
-                    changes.push((rel.clone(), Some((Some(after.fingerprint()), Some(src.fingerprint())))));
-                }
                 Op::KeepRemoteCopy(rel) => {
                     let src = &remote[rel];
                     let name = conflict_name(&paths::split_parent(&src.path).1, &device.name, now_ms());
-                    send(&remote_side, &Side::Local, src, &src.path, Some(name), false).await?;
+                    let f = outgoing(&remote_side, src, Some(name), false);
+                    job.update(|i| i.current = Some(f.src.filename.clone()));
+                    mover.send_file(&job, &remote_side, &f.src, &Side::Local, f.req).await?;
                 }
                 Op::KeepLocalCopy(rel) => {
                     let src = &local[rel];
                     let name = conflict_name(&paths::split_parent(&src.path).1, &local_name, now_ms());
-                    send(&Side::Local, &remote_side, src, &src.path, Some(name), false).await?;
+                    let f = outgoing(&Side::Local, src, Some(name), false);
+                    job.update(|i| i.current = Some(f.src.filename.clone()));
+                    mover.send_file(&job, &Side::Local, &f.src, &remote_side, f.req).await?;
                 }
                 Op::MkdirRemote(rel) | Op::MkdirLocal(rel) => {
                     let (side, root_id, base) = match op {
@@ -528,7 +521,7 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
                 Op::Clash(rel) => {
                     return Err(NexusError::Conflict(format!("\"{rel}\" is a file on one side and a folder on the other")));
                 }
-                Op::Record(_) | Op::Forget(_) | Op::Hold(_) => {}
+                Op::Push(_) | Op::Pull(_) | Op::Record(_) | Op::Forget(_) | Op::Hold(_) => {}
             }
             Ok(())
         }
@@ -536,8 +529,44 @@ async fn run_pair(s: &SharedState, pair: &SyncPair, confirmed: bool) -> Result<S
         match outcome {
             Ok(()) => done(&job),
             Err(_) if job.is_cancelled() => break,
-            Err(e) => job.fail_file(&real(op_path(op)), &e),
+            Err(e) => {
+                job.fail_file(&real(op_path(op)), &e);
+                // Without that copy the file must not be replaced.
+                if let Op::KeepRemoteCopy(rel) | Op::KeepLocalCopy(rel) = op {
+                    kept_out.insert(rel);
+                }
+            }
         }
+    }
+    for push in [true, false] {
+        let rels: Vec<&String> = files
+            .iter()
+            .filter_map(|op| match op {
+                Op::Push(rel) if push => Some(rel),
+                Op::Pull(rel) if !push => Some(rel),
+                _ => None,
+            })
+            .filter(|rel| !kept_out.contains(rel))
+            .collect();
+        let (from, to, there) = if push { (&Side::Local, &remote_side, &local) } else { (&remote_side, &Side::Local, &remote) };
+        let list: Vec<Outgoing> = rels.iter().map(|rel| outgoing(from, &there[*rel], None, true)).collect();
+        let (tx, mut rx): (Told, Tell) = tokio::sync::mpsc::unbounded_channel();
+        let recorded = async {
+            while let Some((i, sent)) = rx.recv().await {
+                let src = &there[rels[i]];
+                match sent {
+                    Ok(placed) => {
+                        let after = Entry { path: src.path.clone(), id: placed.id, is_dir: false, size: placed.size, modified_at: placed.modified_at, hash: placed.content_hash };
+                        let (was, is) = (Some(src.fingerprint()), Some(after.fingerprint()));
+                        changes.push((rels[i].clone(), Some(if push { (was, is) } else { (is, was) })));
+                        job.update(|i| i.files_done += 1);
+                    }
+                    Err(_) if job.is_cancelled() => {}
+                    Err(e) => job.fail_file(&src.path, &e),
+                }
+            }
+        };
+        tokio::join!(mover.send_many(&job, from, to, &list, tx), recorded);
     }
     s.db.save_sync_state(&pair.id, &changes).await?;
     finish_job(s, &job);
@@ -875,6 +904,7 @@ pub fn spawn(s: SharedState) {
                 last_cleanup = now;
                 super::uploads::clean_abandoned(&s).await;
             }
+            s.uploads.close_idle();
             let Ok(pairs) = s.db.list_sync_pairs().await else { continue };
             for pair in pairs {
                 let forced = s.sync.forced.lock().unwrap().remove(&pair.id);

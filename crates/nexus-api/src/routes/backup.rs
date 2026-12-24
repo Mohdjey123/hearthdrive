@@ -23,6 +23,7 @@
 use super::audit;
 use super::files::percent_encode;
 use super::transfers::{Mover, Side, finish_job, peer_target};
+use super::pieces::{Outgoing, Tell, Told};
 use super::uploads::NewUpload;
 use crate::auth::AuthUser;
 use crate::error::ApiResult;
@@ -202,6 +203,8 @@ async fn run_backup(s: &AppState, backup: &Backup) -> Result<String> {
 
     let mut sent = 0u64;
     let mut failure = None;
+    let mut sending = Vec::new();
+    let mut files = Vec::new();
     for f in &todo {
         if job.is_cancelled() {
             break;
@@ -216,7 +219,6 @@ async fn run_backup(s: &AppState, backup: &Backup) -> Result<String> {
             });
             continue;
         }
-        job.update(|i| i.current = Some(name.clone()));
         let req = NewUpload {
             root_id: backup.root_id.clone(),
             path: paths::join(&backup.path, &parent),
@@ -229,26 +231,39 @@ async fn run_backup(s: &AppState, backup: &Backup) -> Result<String> {
             modified_at: Some(f.modified),
             make_parents: true,
         };
-        match mover.send_disk_file(&job, &f.path, &side, req).await {
-            Ok(_) => {
-                s.db.mark_backed_up(&backup.id, &f.rel, &f.fingerprint()).await?;
-                sent += 1;
-                job.update(|i| i.files_done += 1);
-            }
-            // The file went away or changed while it was read: next run.
-            Err(NexusError::Io(_)) | Err(NexusError::InvalidInput(_)) if std::fs::metadata(&f.path).map(|m| m.len()).ok() != Some(f.size) => {
-                job.update(|i| i.bytes_total -= f.size);
-            }
-            Err(e) => {
-                job.fail_file(&name, &e);
-                // Losing the computer or the permission ends the run.
-                if matches!(e, NexusError::PeerUnreachable(_) | NexusError::PermissionDenied(_) | NexusError::InsufficientStorage(_)) {
-                    failure = Some(explain(e, &device));
-                    break;
+        files.push(f);
+        sending.push(Outgoing::from_disk(f.path.clone(), req));
+    }
+    let (tx, rx): (Told, Tell) = tokio::sync::mpsc::unbounded_channel();
+    let recorded = async {
+        // Leaving early lets go of `rx`, which ends the run.
+        let mut rx = rx;
+        while let Some((i, result)) = rx.recv().await {
+            let f: &Found = files[i];
+            match result {
+                Ok(_) => {
+                    s.db.mark_backed_up(&backup.id, &f.rel, &f.fingerprint()).await?;
+                    sent += 1;
+                    job.update(|i| i.files_done += 1);
+                }
+                Err(_) if job.is_cancelled() => {}
+                // The file went away or changed while it was read: next run.
+                Err(NexusError::Io(_)) | Err(NexusError::InvalidInput(_)) if std::fs::metadata(&f.path).map(|m| m.len()).ok() != Some(f.size) => {
+                    job.update(|i| i.bytes_total -= f.size);
+                }
+                Err(e) => {
+                    job.fail_file(&paths::split_parent(&f.rel).1, &e);
+                    // Losing the computer or the permission ends the run.
+                    if matches!(e, NexusError::PeerUnreachable(_) | NexusError::PermissionDenied(_) | NexusError::InsufficientStorage(_)) {
+                        failure = Some(explain(e, &device));
+                        break;
+                    }
                 }
             }
         }
-    }
+        Ok::<_, NexusError>(())
+    };
+    tokio::join!(mover.send_many(&job, &Side::Local, &side, &sending, tx), recorded).1?;
     finish_job(s, &job);
     if job.is_cancelled() {
         return Ok(format!("Stopped after {sent} files"));
@@ -613,28 +628,36 @@ pub async fn send_shared(
         let Some(_slot) = s.jobs.start(s, &job).await else { return };
         let side = Side::Peer(target);
         let mover = Mover { s, user: &user };
-        for (name, file, size) in files {
-            if job.is_cancelled() {
-                break;
-            }
-            job.update(|i| i.current = Some(name.clone()));
-            let req = NewUpload {
-                root_id: req.root_id.clone(),
-                path: path.clone(),
-                name: name.clone(),
-                size,
-                on_conflict: Some("rename".into()),
-                modified_at: None,
-                make_parents: false,
-            };
-            match mover.send_disk_file(&job, &file, &side, req).await {
-                Ok(_) => {
-                    let _ = tokio::fs::remove_file(&file).await;
-                    job.update(|i| i.files_done += 1);
+        let sending: Vec<Outgoing> = files
+            .iter()
+            .map(|(name, file, size)| {
+                let req = NewUpload {
+                    root_id: req.root_id.clone(),
+                    path: path.clone(),
+                    name: name.clone(),
+                    size: *size,
+                    on_conflict: Some("rename".into()),
+                    modified_at: None,
+                    make_parents: false,
+                };
+                Outgoing::from_disk(file.clone(), req)
+            })
+            .collect();
+        let (tx, mut rx): (Told, Tell) = tokio::sync::mpsc::unbounded_channel();
+        let recorded = async {
+            while let Some((i, sent)) = rx.recv().await {
+                let (name, file, _): &(String, std::path::PathBuf, u64) = &files[i];
+                match sent {
+                    Ok(_) => {
+                        let _ = tokio::fs::remove_file(file).await;
+                        job.update(|i| i.files_done += 1);
+                    }
+                    Err(_) if job.is_cancelled() => {}
+                    Err(e) => job.fail_file(name, &e),
                 }
-                Err(e) => job.fail_file(&name, &e),
             }
-        }
+        };
+        tokio::join!(mover.send_many(&job, &Side::Local, &side, &sending, tx), recorded);
         finish_job(s, &job);
         // An upload's copies are only for this job: the originals stay on the phone.
         if let Some(dir) = batch_dir {

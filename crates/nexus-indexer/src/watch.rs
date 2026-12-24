@@ -113,6 +113,10 @@ impl Indexer {
                         .filter(|(r, _)| !r.is_empty() && !paths::is_hidden_internal(r))
                         .collect(),
                 );
+                let rels = match self.leave_known(&root, rels.clone()).await {
+                    Ok(new) => new,
+                    Err(_) => rels,
+                };
                 for (rel, depth) in rels {
                     if let Err(e) = self.reindex(&root, &rel, depth).await {
                         tracing::debug!(path = %rel, error = %e, "reindex failed");

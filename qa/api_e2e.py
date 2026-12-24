@@ -77,6 +77,12 @@ def download(n: Node, file_id: str, headers=None, token='default'):
     return n.raw('GET', n.base + link['url'] if link['url'].startswith('/') else link['url'], headers=headers)
 
 
+def bundle(n: Node, puts: list[tuple[dict, bytes]], token='default', cut: int | None = None):
+    """Sends small files in one request: (what it is, content) each."""
+    body = b''.join(len(h).to_bytes(4, 'little') + h + data for h, data in ((json.dumps(f).encode(), d) for f, d in puts))
+    return n.try_call('POST', '/files/bundle', body[:cut], token=token, headers={'Content-Type': 'application/octet-stream'})
+
+
 def job_done(n: Node, job_id: str, timeout=180, ok=('done',)):
     def check():
         for j in n.call('GET', '/transfers'):
@@ -613,6 +619,7 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
             items(a, root, 'Documents', token=vt)
             expect_status(upload(a, root, 'Documents', 'viewer.txt', b'x', token=vt), 403)
             f = find(a, root, 'Documents', 'notes.md')
+            expect_status(bundle(a, [({'root_id': root, 'path': 'Documents', 'name': 'viewer.txt', 'size': 1}, b'x')], token=vt), 403)
             expect_status(a.try_call('DELETE', f'/files/{f["id"]}', token=vt), 403)
             expect_status(a.try_call('PATCH', f'/files/{f["id"]}', {'name': 'x.md'}, token=vt), 403)
             expect_status(a.try_call('POST', '/files/folder', {'root_id': root, 'name': 'v'}, token=vt), 403)
@@ -663,7 +670,43 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
             assert st[0] in (403, 404), st
             v = a.call('GET', '/search?q=report', token=vt)
             assert not v['items'], v['items'][:2]
+            f = find(a, root, 'Documents', 'notes.md')
+            got = a.raw('POST', '/files/bundle/get', {'ids': [f['id']]}, vt)
+            assert got.status == 200 and b'"hash":null' in got.body.replace(b' ', b'') and len(got.body) < 200, got.body[:300]
+            expect_status(a.try_call('GET', f'/files/chunks?root_id={root}&path=Documents/notes.md&bits=16', token=vt), (403, 404))
+            expect_status(a.try_call('POST', f'/files/{f["id"]}/changes?offset=0&bits=16', b'', token=vt, headers={'Content-Type': 'application/octet-stream'}), (403, 404))
             a.call('PATCH', f'/users/{vid}', {'allowed_roots': None})
+
+    if want('users'):
+        with R.check('bundles', 'many small files in one request, each with its own outcome'):
+            new = lambda name, data, **more: ({'root_id': root, 'path': 'Created/Bundle', 'name': name, 'size': len(data), 'make_parents': True, **more}, data)
+            st, v = bundle(a, [new('one.txt', b'one'), new('empty.txt', b''), new('../out.txt', b'no'), new('wrong.txt', b'x', hash='0' * 64), new('big.bin', b'z' * 300_000)])
+            assert st == 200 and [('file' in r) for r in v] == [True, True, False, False, True], (st, v)
+            here = data_a / 'Created' / 'Bundle'
+            assert sorted(p.name for p in here.iterdir() if not p.name.startswith('.')) == ['big.bin', 'empty.txt', 'one.txt'], list(here.iterdir())
+            assert (here / 'big.bin').read_bytes() == b'z' * 300_000 and not (data_a / 'Created' / 'out.txt').exists()
+            assert {i['filename'] for i in items(a, root, 'Created/Bundle')} == {'big.bin', 'empty.txt', 'one.txt'}
+        with R.check('bundles', 'sent again after a dropped connection: nothing twice', 'edge'):
+            st, v = bundle(a, [new('one.txt', b'one', hash=blake3_hex(b'one') or v[0]['file']['content_hash'], again=True)])
+            assert st == 200 and 'file' in v[0] and not list(here.glob('one (*')), (st, v)
+        with R.check('bundles', 'a request that ends early or makes no sense is refused', 'break'):
+            st, v = bundle(a, [new('kept.txt', b'kept'), new('lost.txt', b'lost' * 100)], cut=-50)
+            assert 400 <= st < 600, (st, v)
+            assert not (here / 'lost.txt').exists(), 'half a file was stored'
+            for junk in (b'\xff' * 64, b'\x02\x00\x00\x00{}', b'\x01'):
+                st, v = a.try_call('POST', '/files/bundle', junk, headers={'Content-Type': 'application/octet-stream'})
+                assert 400 <= st < 600, (junk, st, v)
+        with R.check('uploads', 'pieces of a large file may arrive in any order'):
+            data = os.urandom(5_000_000); M = 1_000_000
+            u = a.call('POST', '/files/uploads', {'root_id': root, 'path': 'Created', 'name': 'any-order.bin', 'size': len(data)})
+            put = lambda o: a.try_call('PUT', f'/files/uploads/{u["id"]}?offset={o}&piece=1', data[o:o + M], headers={'Content-Type': 'application/octet-stream'})
+            with cf.ThreadPoolExecutor(5) as pool:
+                sent = []
+                for o in (3 * M, M, 4 * M, 2 * M, 0):
+                    sent.append(pool.submit(put, o)); time.sleep(0.05)
+                assert all(f.result()[0] < 300 for f in sent), [f.result() for f in sent]
+            a.call('POST', f'/files/uploads/{u["id"]}/complete')
+            assert (data_a / 'Created' / 'any-order.bin').read_bytes() == data
 
     # ------------------------------------------------------------ sharing
     if want('sharing'):
@@ -901,6 +944,27 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
         time.sleep(2)
         a.call('POST', f'/sync/{pair_v["id"]}/run')
         wait_for(lambda: (data_a / 'SyncA' / 'from-b.txt').exists(), 90, 1, 'from-b.txt on A')
+    with R.check('sync', 'a small change in a large file, on either side'):
+        sid = ctx['sync']
+        idle = lambda: not next(p for p in a.call('GET', '/sync') if p['id'] == sid)['running']
+        here, there = data_a / 'SyncA' / 'large.bin', data_b / 'SyncB' / 'large.bin'
+        here.write_bytes(os.urandom(12_000_000))
+        def synced(what):
+            def same():
+                if not idle():
+                    return False
+                if there.exists() and here.read_bytes() == there.read_bytes():
+                    return True
+                a.try_call('POST', f'/sync/{sid}/run')
+            wait_for(same, 90, 1, what)
+        synced('the large file on B')
+        for side in (here, there):
+            old = side.read_bytes()
+            side.write_bytes(old[:5_000_000] + os.urandom(777) + old[5_000_000:-3000])
+            want_bytes = side.read_bytes()
+            synced(f'the change made in {side.parent.name}')
+            assert here.read_bytes() == want_bytes, 'the change was lost'
+        here.unlink()
     with R.check('sync', 'both sides change the same file: nothing is lost', 'edge'):
         sid = ctx['sync']
         wait_for(lambda: not next(p for p in a.call('GET', '/sync') if p['id'] == sid)['running'], 60, 1, 'sync idle')

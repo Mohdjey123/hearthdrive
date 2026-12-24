@@ -896,7 +896,7 @@ export interface StorageHealth {
   problems: { level: 'error' | 'warning'; text: string; root_id: string | null }[]
 }
 
-interface UploadProgress { id: string; offset: number; size: number }
+interface UploadProgress { id: string; offset: number; size: number; pieces?: boolean }
 
 export interface ActivityEntry {
   id: string
@@ -1307,11 +1307,32 @@ const retryable = (e: unknown) =>
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** A connection this fast gets several pieces of a large file at once: a
+ *  piece on its way is lost when a slow one drops. */
+const FAST_PIECE_MS = 2000
+/** Pieces on their way at once, over all files: browsers open six
+ *  connections to one address, and the rest of the app needs some. */
+const PIECES = 3
+let piecesFree = PIECES
+const piecesWaiting: (() => void)[] = []
+async function oneOfThePieces<T>(send: () => Promise<T>): Promise<T> {
+  if (piecesFree > 0) piecesFree--
+  else await new Promise<void>((r) => piecesWaiting.push(r))
+  try {
+    return await send()
+  } finally {
+    const next = piecesWaiting.shift()
+    if (next) next()
+    else piecesFree++
+  }
+}
+
 /** PUTs one piece, reporting progress within it. */
-function putPiece(url: string, blob: Blob, onProgress: (loaded: number) => void, track: (x: XMLHttpRequest) => void) {
+function putPiece(url: string, blob: Blob, onProgress: (loaded: number) => void, live: Set<XMLHttpRequest>) {
   return new Promise<UploadProgress>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    track(xhr)
+    live.add(xhr)
+    xhr.onloadend = () => live.delete(xhr)
     xhr.open('PUT', url)
     if (conn.token) xhr.setRequestHeader('Authorization', `Bearer ${conn.token}`)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
@@ -1342,7 +1363,7 @@ export function uploadFile(
 ): { promise: Promise<FileDetails>; abort: () => void } {
   if (file.size <= CHUNK) return uploadWhole(rootId, path, file, onProgress, prefix)
   let aborted = false
-  let current: XMLHttpRequest | null = null
+  const live = new Set<XMLHttpRequest>()
   let uploadId: string | undefined
   const key = [prefix, rootId, path, file.name, file.size, file.lastModified].join('|')
   const base = `${prefix}/files/uploads`
@@ -1358,6 +1379,35 @@ export function uploadFile(
         if (!retryable(e) || attempt > 8) throw e
         await sleep(Math.min(30_000, 1000 * 2 ** attempt))
       }
+    }
+  }
+
+  /** Sends everything from `from` on, several pieces at a time. */
+  const sendRest = async (id: string, from: number) => {
+    let next = from
+    let failed = false
+    const loaded = new Map<number, number>()
+    const worker = async () => {
+      while (next < file.size && !failed && !aborted) {
+        const start = next
+        const end = (next = Math.min(file.size, start + CHUNK))
+        await oneOfThePieces(async () => {
+          if (failed || aborted) return
+          const progress = (n: number) => {
+            loaded.set(start, n)
+            onProgress(from + [...loaded.values()].reduce((a, b) => a + b, 0))
+          }
+          await putPiece(`${conn.baseUrl}/api/v1${base}/${id}?offset=${start}&piece=1`, file.slice(start, end), progress, live)
+          progress(end - start)
+        })
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: PIECES }, worker))
+    } catch (e) {
+      failed = true
+      live.forEach((x) => x.abort())
+      throw e
     }
   }
 
@@ -1378,15 +1428,24 @@ export function uploadFile(
     uploadId = id
     onProgress(offset)
     let failures = 0
+    let several = false
     while (offset < file.size) {
       if (aborted) throw cancelled()
       const start = offset
       const end = Math.min(file.size, start + CHUNK)
       try {
-        const r = await putPiece(`${conn.baseUrl}/api/v1${base}/${id}?offset=${start}`, file.slice(start, end), (n) => onProgress(start + n), (x) => (current = x))
-        offset = r.offset
+        if (several) {
+          await sendRest(id, start)
+          offset = file.size
+        } else {
+          const began = performance.now()
+          const r = await putPiece(`${conn.baseUrl}/api/v1${base}/${id}?offset=${start}`, file.slice(start, end), (n) => onProgress(start + n), live)
+          offset = r.offset
+          several = !!r.pieces && end - start === CHUNK && performance.now() - began < FAST_PIECE_MS
+        }
         failures = 0
       } catch (e) {
+        several = false
         if (aborted || (e as ApiError).code === 'cancelled') throw cancelled()
         if (!retryable(e) || ++failures > 8) throw e
         await sleep(Math.min(30_000, 1000 * 2 ** failures))
@@ -1402,7 +1461,7 @@ export function uploadFile(
     promise,
     abort: () => {
       aborted = true
-      current?.abort()
+      live.forEach((x) => x.abort())
       // Cancelled on purpose: free the space the partial upload holds.
       if (uploadId) {
         resumable(key, null)
@@ -1410,6 +1469,65 @@ export function uploadFile(
       }
     },
   }
+}
+
+/** Files up to this size go many to a request ... */
+export const SMALL_FILE = 1024 * 1024
+/** ... of at most this size and number. */
+export const BUNDLE_SIZE = 2 * 1024 * 1024
+export const BUNDLE_FILES = 100
+/** Where bundles are not known (an older version), by proxy prefix. */
+const noBundles = new Set<string>()
+export const takesBundles = (prefix: string) => !noBundles.has(prefix)
+
+/**
+ * Uploads small files to one folder in one request: one after the other,
+ * each would wait for an answer first. Resolves with what went wrong with
+ * each file, or `undefined`; with `null` if the device does not know how.
+ * `again`: some may have arrived with a request that was cut off.
+ */
+export function uploadBundle(
+  rootId: string,
+  path: string,
+  files: File[],
+  prefix: string,
+  again: boolean,
+  onProgress: (loaded: number) => void,
+): { promise: Promise<(ApiError | undefined)[] | null>; abort: () => void } {
+  const xhr = new XMLHttpRequest()
+  const parts: BlobPart[] = []
+  let heads = 0
+  for (const file of files) {
+    const head = new TextEncoder().encode(JSON.stringify({
+      root_id: rootId, path, name: file.name, size: file.size, modified_at: file.lastModified || undefined, again,
+    }))
+    const length = new DataView(new ArrayBuffer(4))
+    length.setUint32(0, head.length, true)
+    parts.push(length, head, file)
+    heads += 4 + head.length
+  }
+  const promise = new Promise<(ApiError | undefined)[] | null>((resolve, reject) => {
+    xhr.open('POST', `${conn.baseUrl}/api/v1${prefix}/files/bundle`)
+    if (conn.token) xhr.setRequestHeader('Authorization', `Bearer ${conn.token}`)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.upload.onprogress = (e) => onProgress(Math.max(0, e.loaded - heads))
+    xhr.onload = () => {
+      let body: any = null
+      try { body = JSON.parse(xhr.responseText) } catch { /* empty */ }
+      const error = (e: any, status: number) =>
+        new ApiError(status, e?.code ?? 'error', e?.message ?? `Upload failed (${status})`, e?.id)
+      if (xhr.status === 405 || (xhr.status === 404 && body?.error?.code === 'unknown_route')) {
+        noBundles.add(prefix)
+        resolve(null)
+      } else if (xhr.status >= 200 && xhr.status < 300 && Array.isArray(body) && body.length === files.length) {
+        resolve(body.map((r) => (r?.file ? undefined : error(r?.error, 500))))
+      } else reject(error(body?.error, xhr.status))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'unreachable', 'Connection lost during upload', 'HD-4003'))
+    xhr.onabort = () => reject(new ApiError(0, 'cancelled', 'Cancelled'))
+    xhr.send(new Blob(parts))
+  })
+  return { promise, abort: () => xhr.abort() }
 }
 
 /** Uploads a small file in one request. */

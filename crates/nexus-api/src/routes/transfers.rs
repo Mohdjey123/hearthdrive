@@ -3,7 +3,10 @@
 //! The source and the destination can each be this computer or a paired
 //! device. Content streams straight through this node; nothing is buffered
 //! in memory or kept here. Every file goes through a resumable upload, so a
-//! dropped connection costs only a retry from where it stopped.
+//! dropped connection costs only a retry from where it stopped. Large files
+//! travel as several pieces at once and small ones many to a request
+//! ([`super::pieces`]); of a new version of a file only the changes are sent
+//! ([`crate::delta`]).
 //!
 //! Jobs take turns ([`TransferSettings::parallel`] at a time, first in line
 //! first), share one speed limit, can be paused, and wait outside transfer
@@ -16,10 +19,12 @@
 use super::audit;
 use super::sealed;
 use super::files::{TreeItem, TreeResponse, percent_encode, tree_of};
-use super::uploads::{self, NewUpload, UploadProgress};
+use super::pieces::{self, MIN_SPLIT, Outgoing, Tell, Told};
+use super::uploads::{self, HDR_HASH, NewUpload, UploadProgress};
 use crate::auth::{AuthUser, Need};
+use crate::delta;
 use crate::error::ApiResult;
-use crate::peers::{Acting, CALL_TIMEOUT, TRANSFER_TIMEOUT, Target, peer_error, read_body};
+use crate::peers::{Acting, CALL_TIMEOUT, TRANSFER_TIMEOUT, Target, peer_error, read_body, read_body_limited};
 use crate::state::{AppState, SharedState};
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -36,13 +41,13 @@ use nexus_storage::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 /// How often one file is tried again after its connection drops.
-const RETRIES: u32 = 8;
+pub(crate) const RETRIES: u32 = 8;
 /// Files at least this big are downloaded from several devices when they can.
 const MULTI_SOURCE_MIN: u64 = 16 * 1024 * 1024;
 /// The pieces of such downloads, and how long one may take.
@@ -104,6 +109,8 @@ pub struct Job {
     /// What "Retry" sends again (copies only).
     retry: Mutex<Option<RetryPlan>>,
     shared: Arc<Shared>,
+    /// Held by whoever waits for the job's turn to come back.
+    gate: tokio::sync::Mutex<()>,
     info: Mutex<JobInfo>,
 }
 
@@ -156,8 +163,18 @@ impl Job {
 
     /// Whether the job should let go of its connection now: it was paused,
     /// or transfer hours are over.
-    fn must_stop(&self) -> bool {
+    pub(crate) fn must_stop(&self) -> bool {
         self.is_paused() || !self.shared.in_hours.load(Ordering::Relaxed)
+    }
+
+    /// Counts bytes of a file that was sent, or given up on.
+    pub(crate) fn add(&self, n: u64) {
+        self.bytes_done.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Takes back bytes counted for a file that is sent again.
+    fn less(&self, n: u64) {
+        let _ = self.bytes_done.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| Some(b.saturating_sub(n)));
     }
 
     fn bytes(&self) -> u64 {
@@ -379,6 +396,7 @@ impl Jobs {
             holds_slot: AtomicBool::new(false),
             retry: Mutex::new(None),
             shared: self.shared.clone(),
+            gate: Default::default(),
             info: Mutex::new(JobInfo { status: "queued".into(), title, ..Default::default() }),
         });
         let mut list = self.list.lock().unwrap();
@@ -519,6 +537,14 @@ impl Jobs {
     /// or transfer hours ended, gives its slot to others and waits for its
     /// turn again. `false` if it was cancelled meanwhile.
     pub async fn checkpoint(&self, s: &AppState, job: &Job) -> bool {
+        if job.is_cancelled() {
+            return false;
+        }
+        if !job.must_stop() {
+            return true;
+        }
+        // Several files of one job may be waiting: one wait does for all.
+        let _gate = job.gate.lock().await;
         if job.is_cancelled() {
             return false;
         }
@@ -708,27 +734,38 @@ fn cancelled() -> NexusError {
     NexusError::Unavailable("Cancelled".into())
 }
 
-/// Reads a local file from `offset` as a stream of chunks.
-fn file_body<R: tokio::io::AsyncRead + Unpin + Send + 'static>(file: R) -> Body {
-    Body::from_stream(futures_util::stream::unfold(file, |mut file| async move {
-        let mut buf = vec![0u8; 256 * 1024];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), file))
-            }
-            Err(e) => Some((Err(e), file)),
-        }
-    }))
+/// How much of one file has gone, as part of its job's total. Several files
+/// of a job may be on their way at once.
+#[derive(Clone)]
+pub(crate) struct Progress {
+    job: Arc<Job>,
+    own: Arc<AtomicU64>,
+    counts: bool,
+}
+
+impl Progress {
+    fn new(job: &Arc<Job>) -> Self {
+        Self { job: job.clone(), own: Default::default(), counts: true }
+    }
+
+    /// For bytes that count only once their file has arrived.
+    pub(crate) fn unseen(job: &Arc<Job>) -> Self {
+        Self { counts: false, ..Self::new(job) }
+    }
+
+    fn set(&self, n: u64) {
+        let before = self.own.swap(n, Ordering::Relaxed);
+        self.job.bytes_done.fetch_add(n.wrapping_sub(before), Ordering::Relaxed);
+    }
 }
 
 /// Counts bytes into the job as they pass, keeps to the speed limit, and
 /// stops when the job is cancelled or paused.
-fn counted(body: Body, job: Arc<Job>) -> Body {
+pub(crate) fn counted(body: Body, progress: Progress) -> Body {
     Body::from_stream(body.into_data_stream().then(move |chunk| {
-        let job = job.clone();
+        let progress = progress.clone();
         async move {
+            let job = &progress.job;
             if job.is_cancelled() {
                 return Err(std::io::Error::other("cancelled"));
             }
@@ -737,10 +774,21 @@ fn counted(body: Body, job: Arc<Job>) -> Body {
             }
             let chunk = chunk.map_err(std::io::Error::other)?;
             job.shared.limit.take(chunk.len()).await;
-            job.bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            if progress.counts {
+                progress.own.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                job.bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
             Ok(chunk)
         }
     }))
+}
+
+/// A new version of a file, sent as changes to the one at the destination.
+enum Changes {
+    /// To a device that has the older version.
+    Push { path: std::path::PathBuf, plan: delta::Plan },
+    /// From a device: these are the chunks of the older version here.
+    Pull { old: std::path::PathBuf, bits: u32, list: Vec<u8> },
 }
 
 /// What a file is sent from.
@@ -896,6 +944,25 @@ impl Mover<'_> {
             .unwrap_or_else(|_| Err(NexusError::PeerUnreachable(format!("{} was too slow", side.name()))))
     }
 
+    /// Where a file's content can be read on its device.
+    async fn link(&self, t: &Target, file_id: &str) -> Result<String> {
+        let link: serde_json::Value =
+            self.json(t, Method::POST, &format!("/api/v1/files/{file_id}/link"), None::<&()>, CALL_TIMEOUT).await?;
+        let url = link["url"].as_str().ok_or_else(|| NexusError::PeerUnreachable(format!("{} sent an unexpected reply", t.name)))?;
+        Ok(url.to_string())
+    }
+
+    /// Opens the content of a file of `size` bytes from `offset`: several
+    /// pieces at a time, if that is worth it.
+    pub(crate) async fn open_all(&self, side: &Side, file_id: &str, offset: u64, size: u64) -> Result<Body> {
+        match side {
+            Side::Peer(t) if size.saturating_sub(offset) > MIN_SPLIT => {
+                Ok(pieces::fetch(&self.s.peers, self.user, t, self.link(t, file_id).await?, offset, size))
+            }
+            _ => self.open(side, file_id, offset).await,
+        }
+    }
+
     /// Opens a file's content from `offset`, up to `end` (exclusive) if given.
     async fn open_range(&self, side: &Side, file_id: &str, offset: u64, end: Option<u64>) -> Result<Body> {
         match side {
@@ -909,21 +976,10 @@ impl Mover<'_> {
                 let root = self.s.db.get_root(&file.root_id).await?;
                 self.s.storage.ensure_online(&root)?;
                 let path = self.s.storage.resolve(&root, &file.relative_path)?;
-                let mut handle = tokio::fs::File::open(&path).await?;
-                if offset > 0 {
-                    handle.seek(std::io::SeekFrom::Start(offset)).await?;
-                }
-                match end {
-                    Some(end) => Ok(file_body(handle.take(end.saturating_sub(offset)))),
-                    None => Ok(file_body(handle)),
-                }
+                Ok(delta::read_file(tokio::fs::File::open(&path).await?.into_std().await, offset, end))
             }
             Side::Peer(t) => {
-                let link: serde_json::Value =
-                    self.json(t, Method::POST, &format!("/api/v1/files/{file_id}/link"), None::<&()>, CALL_TIMEOUT).await?;
-                let url = link["url"]
-                    .as_str()
-                    .ok_or_else(|| NexusError::PeerUnreachable(format!("{} sent an unexpected reply", t.name)))?;
+                let url = &self.link(t, file_id).await?;
                 let mut headers = HeaderMap::new();
                 let range = match end {
                     Some(end) => Some(format!("bytes={offset}-{}", end.saturating_sub(1))),
@@ -984,11 +1040,13 @@ impl Mover<'_> {
         }
     }
 
-    async fn finish(&self, side: &Side, id: &str) -> Result<Meta> {
+    /// `want`: the BLAKE3 the file must have.
+    async fn finish(&self, side: &Side, id: &str, want: Option<&str>) -> Result<Meta> {
         match side {
-            Side::Local => Ok(uploads::finish(self.s, self.user, id).await?.into()),
+            Side::Local => Ok(uploads::finish(self.s, self.user, id, want).await?.into()),
             Side::Peer(t) => {
-                self.json(t, Method::POST, &format!("/api/v1/files/uploads/{id}/complete"), None::<&()>, TRANSFER_TIMEOUT).await
+                let check = want.map(|hash| format!("?hash={hash}")).unwrap_or_default();
+                self.json(t, Method::POST, &format!("/api/v1/files/uploads/{id}/complete{check}"), None::<&()>, TRANSFER_TIMEOUT).await
             }
         }
     }
@@ -1007,16 +1065,17 @@ impl Mover<'_> {
     /// drops. Returns the file as it now exists at the destination.
     pub async fn send_file(&self, job: &Arc<Job>, from: &Side, src: &Meta, to: &Side, req: NewUpload) -> Result<Meta> {
         let source = Source::Item(from, &src.id);
+        let known = src.content_hash.as_deref();
         let placed = match self.other_copies(from, src, to).await {
             Some(sources) => match self.send_pieces(job, &src.filename, &sources, to, req.clone()).await {
                 Ok(placed) => placed,
                 Err(e) if job.is_cancelled() => return Err(e),
                 Err(e) => {
                     tracing::info!(file = %src.filename, error = %e, "download from several devices stopped; continuing from one");
-                    self.send_from(job, &src.filename, &source, to, req).await?
+                    self.send_from(job, &src.filename, &source, known, to, req).await?
                 }
             },
-            None => self.send_from(job, &src.filename, &source, to, req).await?,
+            None => self.send_from(job, &src.filename, &source, known, to, req).await?,
         };
         let Some(want) = src.content_hash.as_deref() else { return Ok(placed) };
         if placed.content_hash.as_deref() == Some(want) {
@@ -1036,8 +1095,9 @@ impl Mover<'_> {
             make_parents: true,
         };
         let size = src.size as u64;
-        job.set_bytes(job.bytes().saturating_sub(size));
-        let placed = self.send_from(job, &src.filename, &source, to, again).await?;
+        job.less(size);
+        // Whole, in case the changes were the trouble.
+        let placed = self.send_whole(job, &src.filename, &source, to, again).await?;
         if placed.content_hash.as_deref() == Some(want) {
             job.update(|i| i.verified += 1);
             Ok(placed)
@@ -1082,7 +1142,7 @@ impl Mover<'_> {
     /// pieces in order. A piece one device fails to send is fetched from the
     /// first device instead.
     async fn send_pieces(&self, job: &Arc<Job>, label: &str, sources: &[(Side, String)], to: &Side, req: NewUpload) -> Result<Meta> {
-        let base = job.bytes();
+        let progress = Progress::new(job);
         let size = req.size;
         let up = self.begin(to, &req).await?;
         tracing::info!(file = %label, sources = sources.len(), "downloading from several devices");
@@ -1113,21 +1173,21 @@ impl Mover<'_> {
                             self.read_range(&sources[0].0, &sources[0].1, start, end).await?
                         }
                     };
-                    self.append(to, &up.id, start, end - start, counted(Body::from(bytes), job.clone())).await?;
+                    self.append(to, &up.id, start, end - start, counted(Body::from(bytes), progress.clone())).await?;
                     offset = end;
                 }
             }
-            self.finish(to, &up.id).await
+            self.finish(to, &up.id, None).await
         }
         .await;
         match result {
             Ok(placed) => {
-                job.set_bytes(base + size);
+                progress.set(size);
                 Ok(placed)
             }
             Err(e) => {
                 self.abort(to, &up.id).await;
-                job.set_bytes(base);
+                progress.set(0);
                 Err(e)
             }
         }
@@ -1137,55 +1197,178 @@ impl Mover<'_> {
     /// read straight from disk.
     pub async fn send_disk_file(&self, job: &Arc<Job>, path: &std::path::Path, to: &Side, req: NewUpload) -> Result<Meta> {
         let name = req.name.clone();
-        self.send_from(job, &name, &Source::Disk(path), to, req).await
+        self.send_from(job, &name, &Source::Disk(path), None, to, req).await
     }
 
-    async fn open_source(&self, src: &Source<'_>, offset: u64) -> Result<Body> {
+    async fn open_source(&self, src: &Source<'_>, offset: u64, size: u64) -> Result<Body> {
         match src {
-            Source::Item(side, id) => self.open(side, id, offset).await,
-            Source::Disk(path) => {
-                let mut handle = tokio::fs::File::open(path).await?;
-                if offset > 0 {
-                    handle.seek(std::io::SeekFrom::Start(offset)).await?;
-                }
-                Ok(file_body(handle))
-            }
+            Source::Item(side, id) => self.open_all(side, id, offset, size).await,
+            Source::Disk(path) => Ok(delta::read_file(tokio::fs::File::open(path).await?.into_std().await, offset, None)),
             Source::Sealed { path, key, plain, hash } => {
                 Ok(Body::from_stream(sealed::seal_file(path.to_path_buf(), *key, *plain, offset, hash.clone()).await?))
             }
             Source::Unsealed { side, id, key, plain } => {
                 let (at, first, skip) = sealed::plain_start(offset);
-                let body = self.open(side, id, at).await?;
+                let body = self.open_all(side, id, at, sealed::sealed_len(*plain)).await?;
                 Ok(Body::from_stream(sealed::open_stream(body.into_data_stream(), *key, *plain, first, skip)))
             }
         }
     }
 
+    /// Whether the destination has an older version of this file, and how to
+    /// get only the changes across. `None`: send it whole.
+    async fn changes(&self, src: &Source<'_>, known: Option<&str>, to: &Side, up: &UploadProgress, req: &NewUpload) -> Result<Option<Changes>> {
+        if req.on_conflict.as_deref() != Some("replace") || req.size < delta::MIN_SIZE {
+            return Ok(None);
+        }
+        let bits = delta::bits_for(req.size);
+        let there = paths::join(&req.path, &req.name);
+        match (src, to) {
+            (Source::Item(Side::Local, _) | Source::Disk(_), Side::Peer(t)) if up.pieces => {
+                let path = match src {
+                    Source::Item(_, id) => {
+                        let file = self.s.db.get_file(id).await?;
+                        uploads::old_version(self.s, self.user, &file.root_id, &file.relative_path).await?
+                    }
+                    Source::Disk(path) => path.to_path_buf(),
+                    _ => return Ok(None),
+                };
+                let url = format!("/api/v1/files/chunks?root_id={}&path={}&bits={bits}", percent_encode(&req.root_id), percent_encode(&there));
+                let (res, _) =
+                    self.s.peers.send(t, Method::GET, &url, HeaderMap::new(), Body::empty(), self.acting(), TRANSFER_TIMEOUT).await?;
+                if !res.status().is_success() {
+                    return Ok(None); // a new file, mostly
+                }
+                let list = read_body_limited(res, delta::MAX_LIST).await.map_err(NexusError::PeerUnreachable)?;
+                let Some(list) = delta::read_list(&list) else { return Ok(None) };
+                let (from, known) = (path.clone(), known.map(str::to_string));
+                let plan = tokio::task::spawn_blocking(move || delta::plan(&from, bits, &list, known)).await.map_err(NexusError::internal)??;
+                Ok(plan.map(|plan| Changes::Push { path, plan }))
+            }
+            (Source::Item(Side::Peer(_), _), Side::Local) => {
+                let Ok(old) = uploads::old_version(self.s, self.user, &req.root_id, &there).await else { return Ok(None) };
+                let list = uploads::list_chunks(old.clone(), bits).await?;
+                Ok((!list.is_empty()).then_some(Changes::Pull { old, bits, list }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Sends the rest of a file as changes. The BLAKE3 it must have now;
+    /// `None` if the device does not know how, or it changed too much.
+    async fn send_changes(
+        &self,
+        changes: &Changes,
+        src: &Source<'_>,
+        to: &Side,
+        up: &UploadProgress,
+        offset: u64,
+        progress: &Progress,
+    ) -> Result<Option<String>> {
+        match (changes, src, to) {
+            (Changes::Push { path, plan }, _, Side::Peer(t)) => {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+                let body = counted(plan.send(path.clone(), offset), progress.clone());
+                let url = format!("/api/v1/files/uploads/{}/changes?offset={offset}", up.id);
+                let (res, _) = self.s.peers.send(t, Method::PUT, &url, headers, body, self.acting(), TRANSFER_TIMEOUT).await?;
+                let status = res.status();
+                let bytes = read_body(res).await.map_err(|e| NexusError::PeerUnreachable(format!("{}: {e}", t.name)))?;
+                if !status.is_success() {
+                    return Err(peer_error(&t.name, status, &bytes));
+                }
+                Ok(Some(plan.hash.clone()))
+            }
+            (Changes::Pull { old, bits, list }, Source::Item(Side::Peer(t), id), _) => {
+                let url = format!("/api/v1/files/{id}/changes?offset={offset}&bits={bits}");
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+                let (res, _) =
+                    self.s.peers.send(t, Method::POST, &url, headers, Body::from(list.clone()), self.acting(), TRANSFER_TIMEOUT).await?;
+                let hash = res.headers().get(HDR_HASH).and_then(|h| h.to_str().ok()).map(str::to_string);
+                let (StatusCode::OK, Some(hash)) = (res.status(), hash) else { return Ok(None) };
+                let body = counted(Body::new(res.into_body()), progress.clone());
+                uploads::append(self.s, self.user, &up.id, offset, delta::expand(body, old.clone())).await?;
+                Ok(Some(hash))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Sends one file: as changes if the destination has an older version.
+    /// `known`: its BLAKE3, if known.
+    pub(crate) async fn send_from(&self, job: &Arc<Job>, label: &str, src: &Source<'_>, known: Option<&str>, to: &Side, req: NewUpload) -> Result<Meta> {
+        let up = self.begin(to, &req).await?;
+        match self.changes(src, known, to, &up, &req).await {
+            Ok(Some(changes)) => self.sending(job, label, src, to, req, up, Some(changes)).await,
+            Ok(None) => self.sending(job, label, src, to, req, up, None).await,
+            Err(e) => {
+                tracing::debug!(file = %label, error = %e, "could not look for changes; sending it whole");
+                self.sending(job, label, src, to, req, up, None).await
+            }
+        }
+    }
+
+    async fn send_whole(&self, job: &Arc<Job>, label: &str, src: &Source<'_>, to: &Side, req: NewUpload) -> Result<Meta> {
+        let up = self.begin(to, &req).await?;
+        self.sending(job, label, src, to, req, up, None).await
+    }
+
     /// The resumable sending loop.
-    pub(crate) async fn send_from(&self, job: &Arc<Job>, label: &str, src: &Source<'_>, to: &Side, req: NewUpload) -> Result<Meta> {
-        let base = job.bytes();
+    #[allow(clippy::too_many_arguments)]
+    async fn sending(
+        &self,
+        job: &Arc<Job>,
+        label: &str,
+        src: &Source<'_>,
+        to: &Side,
+        req: NewUpload,
+        mut up: UploadProgress,
+        mut changes: Option<Changes>,
+    ) -> Result<Meta> {
+        let progress = Progress::new(job);
         let size = req.size;
-        let mut up = self.begin(to, &req).await?;
         let mut tries = 0;
         let mut resumed = false;
+        // Where the last attempt to send changes began.
+        let mut began = None;
         loop {
             if job.is_cancelled() {
                 self.abort(to, &up.id).await;
                 return Err(cancelled());
             }
+            let mut whole = false;
             let attempt = async {
                 let offset = if resumed { self.offset(to, &up.id).await? } else { 0 };
-                job.set_bytes(base + offset);
-                if offset < size {
-                    let body = self.open_source(src, offset).await?;
-                    self.append(to, &up.id, offset, size - offset, counted(body, job.clone())).await?;
+                progress.set(offset);
+                let mut want = None;
+                if let Some(changes) = &changes {
+                    // Getting nowhere, or the older version changed meanwhile.
+                    whole = began.replace(offset) == Some(offset) && offset < size;
+                    if !whole {
+                        want = self.send_changes(changes, src, to, &up, offset, &progress).await.inspect_err(|e| whole = !retryable(e))?;
+                        whole = want.is_none();
+                    }
+                    if whole {
+                        return Err(NexusError::Unavailable("These changes cannot be sent".into()));
+                    }
+                } else if offset < size {
+                    let body = self.open_source(src, offset, size).await?;
+                    match to {
+                        Side::Peer(t) if up.pieces && size - offset > MIN_SPLIT => {
+                            pieces::send(&self.s.peers, self.user, t, &up.id, (offset, size), body, &progress).await?
+                        }
+                        _ => self.append(to, &up.id, offset, size - offset, counted(body, progress.clone())).await?,
+                    }
                 }
-                self.finish(to, &up.id).await
+                let placed = self.finish(to, &up.id, want.as_deref()).await;
+                whole = want.is_some() && placed.as_ref().is_err_and(|e| !retryable(e));
+                placed
             }
             .await;
             match attempt {
                 Ok(placed) => {
-                    job.set_bytes(base + size);
+                    progress.set(size);
                     return Ok(placed);
                 }
                 Err(_) if job.is_cancelled() => {
@@ -1200,12 +1383,21 @@ impl Mover<'_> {
                         return Err(cancelled());
                     }
                     resumed = true;
+                    began = None;
                     // After a long pause the half-sent file may have been
                     // cleared away at the destination: start it again.
                     if matches!(self.offset(to, &up.id).await, Err(NexusError::NotFound(_))) {
                         up = self.begin(to, &req).await?;
                         resumed = false;
                     }
+                }
+                Err(e) if whole => {
+                    // What was put together so far may not be right either.
+                    tracing::debug!(file = %label, error = %e, "sending the whole file instead of its changes");
+                    self.abort(to, &up.id).await;
+                    changes = None;
+                    resumed = false;
+                    up = self.begin(to, &req).await?;
                 }
                 Err(e) if retryable(&e) && tries < RETRIES => {
                     tries += 1;
@@ -1216,7 +1408,7 @@ impl Mover<'_> {
                 }
                 Err(e) => {
                     self.abort(to, &up.id).await;
-                    job.set_bytes(base);
+                    progress.set(0);
                     return Err(e);
                 }
             }
@@ -1374,58 +1566,74 @@ async fn run_copy(
     });
 
     let failed = Mutex::new(Vec::new());
-    let copy_one = |src: Meta, parent: String| {
-        let mover = &mover;
-        let from = &from;
-        let to = &to;
-        let root_id = &root_id;
-        let failed = &failed;
-        async move {
-            copy_file(mover, job, from, to, root_id, src, parent, failed).await;
-        }
-    };
-
-    // Originals copied without a problem, for a move.
-    let mut copied = Vec::new();
-    for piece in pieces {
+    // Everything to send, and which of `ids` each belongs to.
+    let mut outgoing = Vec::new();
+    let mut parts = Vec::new();
+    let mut whole = vec![true; pieces.len()];
+    let originals: Vec<String> = pieces
+        .iter()
+        .map(|p| match p {
+            Piece::File(m) | Piece::Folder(m, _) => m.id.clone(),
+        })
+        .collect();
+    for (n, piece) in pieces.into_iter().enumerate() {
         if job.is_cancelled() {
             break;
         }
-        let errors_before = job.error_count();
-        let failed_before = failed.lock().unwrap().len();
-        let original = match &piece {
-            Piece::File(m) | Piece::Folder(m, _) => m.id.clone(),
-        };
         match piece {
-            Piece::File(meta) => copy_one(meta, path.clone()).await,
+            Piece::File(meta) => {
+                outgoing.push(copy_of(&root_id, meta, path.clone()));
+                parts.push(n);
+            }
             Piece::Folder(meta, items) => {
                 let top = match mover.mkdir_free(&to, &root_id, &path, &meta.filename).await {
                     Ok(name) => paths::join(&path, &name),
                     Err(e) => {
                         job.fail_file(&meta.filename, &e);
+                        whole[n] = false;
                         continue;
                     }
                 };
+                // Folders with a file in them come with the file. The others
+                // are made here, with the ones they are in.
+                let above = |path: &str, seen: &mut HashSet<String>| {
+                    let mut at = path.to_string();
+                    while !at.is_empty() && seen.insert(at.clone()) {
+                        at = paths::split_parent(&at).0;
+                    }
+                };
+                let (mut full, mut empty) = (HashSet::new(), HashSet::new());
+                items.iter().filter(|i| !i.is_dir).for_each(|i| above(&paths::split_parent(&i.path).0, &mut full));
+                items.iter().filter(|i| i.is_dir && !full.contains(&i.path)).for_each(|i| above(&i.path, &mut empty));
                 for item in items {
                     if job.is_cancelled() {
                         break;
                     }
                     let (parent, name) = paths::split_parent(&item.path);
                     let dest_parent = paths::join(&top, &parent);
-                    if item.is_dir {
-                        if let Err(e) = mover.mkdir(&to, &root_id, &dest_parent, &name).await {
-                            job.fail_file(&item.path, &e);
-                        }
-                    } else {
-                        copy_one(Meta::of_tree(&item, &meta.root_id, &meta.relative_path), dest_parent).await;
+                    if !item.is_dir {
+                        outgoing.push(copy_of(&root_id, Meta::of_tree(&item, &meta.root_id, &meta.relative_path), dest_parent));
+                        parts.push(n);
+                    } else if empty.contains(&item.path)
+                        && let Err(e) = mover.mkdir(&to, &root_id, &dest_parent, &name).await
+                    {
+                        job.fail_file(&item.path, &e);
+                        whole[n] = false;
                     }
                 }
             }
         }
-        if !job.is_cancelled() && job.error_count() == errors_before && failed.lock().unwrap().len() == failed_before {
-            copied.push(original);
-        }
     }
+    copy_files(&mover, job, &from, &to, outgoing, |i, sent| {
+        if let Err(src) = sent {
+            whole[parts[i]] = false;
+            failed.lock().unwrap().push(src);
+        }
+    })
+    .await;
+    // Originals copied without a problem, for a move.
+    let copied: Vec<String> =
+        if job.is_cancelled() { Vec::new() } else { originals.into_iter().zip(whole).filter_map(|(id, whole)| whole.then_some(id)).collect() };
     if remove_originals {
         for id in copied {
             if let Err(e) = mover.trash(&from, &id).await {
@@ -1443,41 +1651,49 @@ async fn run_copy(
     audit(s, user, "file.copied", Some(&format!("{what}: {}", job.route))).await;
 }
 
-/// Sends one file of a copy; a failure is recorded, with the file kept for
-/// "Retry".
-#[allow(clippy::too_many_arguments)]
-async fn copy_file(
-    mover: &Mover<'_>,
-    job: &Arc<Job>,
-    from: &Side,
-    to: &Side,
-    root_id: &str,
-    src: Meta,
-    parent: String,
-    failed: &Mutex<Vec<(Meta, String)>>,
-) {
-    if !mover.s.jobs.checkpoint(mover.s, job).await {
-        return;
-    }
-    job.update(|i| i.current = Some(src.filename.clone()));
+fn copy_of(root_id: &str, src: Meta, parent: String) -> Outgoing {
     let req = NewUpload {
         root_id: root_id.to_string(),
-        path: parent.clone(),
+        path: parent,
         name: src.filename.clone(),
         size: src.size as u64,
         on_conflict: None,
         modified_at: src.modified_at,
         make_parents: true,
     };
-    match mover.send_file(job, from, &src, to, req).await {
-        Ok(_) => job.update(|i| i.files_done += 1),
-        Err(e) if job.is_cancelled() => drop(e),
-        Err(e) => {
-            job.set_bytes(job.bytes() + src.size as u64);
-            job.fail_file(&src.filename, &e);
-            failed.lock().unwrap().push((src, parent));
+    Outgoing { src, disk: None, req }
+}
+
+/// Sends the files of a copy. A failure is recorded; `told` gets each
+/// file's place in the list and, if it failed, the file and its folder, to
+/// keep for "Retry".
+async fn copy_files(
+    mover: &Mover<'_>,
+    job: &Arc<Job>,
+    from: &Side,
+    to: &Side,
+    files: Vec<Outgoing>,
+    mut told: impl FnMut(usize, std::result::Result<(), (Meta, String)>),
+) {
+    let (tx, mut rx): (Told, Tell) = tokio::sync::mpsc::unbounded_channel();
+    let recorded = async {
+        while let Some((i, sent)) = rx.recv().await {
+            let Outgoing { src, req, .. } = &files[i];
+            match sent {
+                Ok(_) => {
+                    job.update(|i| i.files_done += 1);
+                    told(i, Ok(()));
+                }
+                Err(_) if job.is_cancelled() => {}
+                Err(e) => {
+                    job.add(req.size);
+                    job.fail_file(&src.filename, &e);
+                    told(i, Err((src.clone(), req.path.clone())));
+                }
+            }
         }
-    }
+    };
+    tokio::join!(mover.send_many(job, from, to, &files, tx), recorded);
 }
 
 /// Sends the files an earlier copy could not, as a new job.
@@ -1489,12 +1705,13 @@ async fn run_retry(s: &AppState, user: &AuthUser, job: &Arc<Job>, plan: RetryPla
         i.bytes_total = plan.files.iter().map(|(m, _)| m.size as u64).sum();
     });
     let failed = Mutex::new(Vec::new());
-    for (src, parent) in plan.files {
-        if job.is_cancelled() {
-            break;
+    let files = plan.files.into_iter().map(|(src, parent)| copy_of(&plan.root_id, src, parent)).collect();
+    copy_files(&mover, job, &plan.from, &plan.to, files, |_, sent| {
+        if let Err(src) = sent {
+            failed.lock().unwrap().push(src);
         }
-        copy_file(&mover, job, &plan.from, &plan.to, &plan.root_id, src, parent, &failed).await;
-    }
+    })
+    .await;
     *job.retry.lock().unwrap() =
         Some(RetryPlan { from: plan.from, to: plan.to, root_id: plan.root_id, files: failed.into_inner().unwrap() });
     finish_job(s, job);

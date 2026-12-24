@@ -1,8 +1,10 @@
 pub mod backup;
+pub mod bundles;
 pub mod changes;
 pub mod commands;
 pub mod library;
 pub mod photos;
+pub mod pieces;
 pub mod devices;
 pub mod documents;
 pub mod events;

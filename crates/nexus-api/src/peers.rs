@@ -21,7 +21,7 @@ use nexus_database::NewPeer;
 use nexus_devices::invite::{hello_message, status_message};
 use nexus_devices::signing::{HDR_ACTING_ROLE, HDR_ACTING_ROOTS, HDR_ACTING_USER, HDR_DEVICE, HDR_NONCE, HDR_SIGNATURE, HDR_TIMESTAMP};
 use nexus_devices::{NodeIdentity, SignedRequest, random_code, verify_message};
-use nexus_network::{P2pNode, PeerKey, RecvStream, SendStream, public_key};
+use nexus_network::{Lane, P2pNode, PeerKey, RecvStream, SendStream, public_key};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -66,6 +66,7 @@ impl Target {
 }
 
 /// Signs and sends requests to other nodes.
+#[derive(Clone)]
 pub struct PeerClient {
     identity: Arc<NodeIdentity>,
     self_id: String,
@@ -99,8 +100,11 @@ impl PeerClient {
 
     /// Opens a stream to `target`, reconnecting once if a cached connection
     /// turned out to be dead.
-    async fn open(&self, target: &Target) -> Result<(SendStream, RecvStream)> {
+    async fn open(&self, target: &Target, lane: Option<&Lane>) -> Result<(SendStream, RecvStream)> {
         let unreachable = |e: String| Code::DeviceUnreachable.with(&[("device", &target.name), ("why", &e)]);
+        if let Some(lane) = lane {
+            return lane.connection().open_bi().await.map_err(|e| unreachable(e.to_string()));
+        }
         for attempt in 0..2 {
             let conn = self.p2p.connect(target.key, &target.hints).await.map_err(unreachable)?;
             match conn.open_bi().await {
@@ -112,12 +116,38 @@ impl PeerClient {
         unreachable!()
     }
 
+    /// One more connection to `target`, for [`Self::send_on`].
+    pub async fn lane(&self, target: &Target) -> Option<Lane> {
+        self.p2p.lane(target.key, &target.hints).await.ok()
+    }
+
+    /// Milliseconds a round trip to `target` takes, if connected.
+    pub fn round_trip(&self, target: &Target) -> Duration {
+        Duration::from_millis(self.p2p.route(&target.key).map_or(0, |r| r.rtt_ms))
+    }
+
     /// Sends one request. `acting` signs it with this node's key; `None`
     /// sends it unsigned (only for the pairing request). Returns the response
     /// once its headers arrive, and the nonce, which some replies sign back.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
+        target: &Target,
+        method: Method,
+        path_and_query: &str,
+        headers: HeaderMap,
+        body: Body,
+        acting: Option<Acting<'_>>,
+        timeout: Duration,
+    ) -> Result<(axum::http::Response<Incoming>, String)> {
+        self.send_on(None, target, method, path_and_query, headers, body, acting, timeout).await
+    }
+
+    /// [`Self::send`], over a connection of its own if there is one.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_on(
+        &self,
+        lane: Option<&Lane>,
         target: &Target,
         method: Method,
         path_and_query: &str,
@@ -160,7 +190,7 @@ impl PeerClient {
         *request.headers_mut() = headers;
 
         let exchange = async {
-            let (send, recv) = self.open(target).await?;
+            let (send, recv) = self.open(target, lane).await?;
             let io = TokioIo::new(tokio::io::join(recv, send));
             let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Body>(io)
                 .await
@@ -177,11 +207,15 @@ impl PeerClient {
         match tokio::time::timeout(timeout, exchange).await {
             Ok(Ok(res)) => Ok((res, nonce)),
             Ok(Err(e)) => {
-                self.p2p.forget(&target.key);
+                if lane.is_none() {
+                    self.p2p.forget(&target.key);
+                }
                 Err(e)
             }
             Err(_) => {
-                self.p2p.forget(&target.key);
+                if lane.is_none() {
+                    self.p2p.forget(&target.key);
+                }
                 Err(Code::DeviceNoAnswer.with(&[("device", &target.name)]))
             }
         }
@@ -240,7 +274,7 @@ pub(crate) async fn read_body(res: axum::http::Response<Incoming>) -> std::resul
     read_body_limited(res, MAX_JSON).await
 }
 
-async fn read_body_limited(res: axum::http::Response<Incoming>, limit: usize) -> std::result::Result<Vec<u8>, String> {
+pub(crate) async fn read_body_limited(res: axum::http::Response<Incoming>, limit: usize) -> std::result::Result<Vec<u8>, String> {
     Limited::new(res.into_body(), limit)
         .collect()
         .await

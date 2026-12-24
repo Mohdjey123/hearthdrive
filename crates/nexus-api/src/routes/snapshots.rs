@@ -274,7 +274,7 @@ impl Store<'_> {
         let path = self.mover.s.storage.resolve(root, &paths::join(base, &file.path))?;
         let read = sealed::PlainHash::default();
         let source = Source::Sealed { path: &path, key: key.content_key(hash), plain: file.size as u64, hash: read.clone() };
-        let placed = self.mover.send_from(job, &file.path, &source, &self.side, req).await?;
+        let placed = self.mover.send_from(job, &file.path, &source, None, &self.side, req).await?;
         if read.finish(file.size as u64).as_deref() != Some(hash) {
             let _ = self.mover.trash(&self.side, &placed.id).await;
             return Err(NexusError::Conflict("The file changed while it was backed up; it is backed up again next time".into()));
@@ -330,7 +330,7 @@ impl Store<'_> {
             return self.mover.send_file(job, &self.side, &src, &Side::Local, req).await.map(|_| ());
         };
         let source = Source::Unsealed { side: &self.side, id: &object.id, key: key.content_key(&f.h), plain: f.s as u64 };
-        let placed = self.mover.send_from(job, &f.p, &source, &Side::Local, req).await?;
+        let placed = self.mover.send_from(job, &f.p, &source, None, &Side::Local, req).await?;
         if placed.content_hash.as_deref() != Some(f.h.as_str()) {
             return Err(NexusError::Conflict("The restored file differs from the backup (BLAKE3)".into()));
         }

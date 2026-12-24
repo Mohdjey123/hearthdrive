@@ -5,6 +5,7 @@
 //! checked here on the backend, never only in the UI.
 
 mod auth;
+mod delta;
 pub mod automation;
 mod error;
 pub mod docmeta;
@@ -83,7 +84,7 @@ const UI_CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws
 
 /// The API's routes, under `/api/v1`.
 pub(crate) fn api_routes(state: SharedState) -> Router {
-    use routes::{backup, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive, video as videos};
+    use routes::{backup, bundles, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive, video as videos};
     Router::new()
         .route("/health", get(system::health))
         .route("/setup/status", get(system::setup_status))
@@ -258,6 +259,11 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
             "/files/uploads/{id}",
             get(uploads::status).put(uploads::put).delete(uploads::remove).layer(DefaultBodyLimit::disable()),
         )
+        .route("/files/uploads/{id}/changes", axum::routing::put(uploads::put_changes).layer(DefaultBodyLimit::disable()))
+        .route("/files/bundle", post(bundles::put).layer(DefaultBodyLimit::disable()))
+        .route("/files/bundle/get", post(bundles::get))
+        .route("/files/chunks", get(uploads::chunks))
+        .route("/files/{id}/changes", post(uploads::changes).layer(DefaultBodyLimit::max(crate::delta::MAX_LIST)))
         .route("/files/uploads/{id}/complete", post(uploads::complete))
         .route("/files/{id}", get(files::get).patch(files::update).delete(files::remove))
         .route("/files/{id}/versions", get(files::versions))

@@ -176,6 +176,29 @@ pub struct P2pNode {
     conns: Mutex<HashMap<PublicKey, Connection>>,
     /// Connections peers opened to this node, while they are served.
     incoming: Mutex<HashMap<usize, Connection>>,
+    /// Extra connections this node opened for large files ([`Lane`]).
+    lanes: Mutex<HashMap<usize, Connection>>,
+}
+
+/// One more connection to a device, for a large file: each connection is
+/// encrypted by one processor core, which cannot keep up with a fast
+/// network. Closed once nobody holds it.
+pub struct Lane {
+    node: Arc<P2pNode>,
+    conn: Connection,
+}
+
+impl Lane {
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.node.lanes.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.conn.stable_id());
+        self.conn.close(0u32.into(), b"done");
+    }
 }
 
 /// Decodes a HearthDrive public key (base64url of 32 bytes).
@@ -238,7 +261,7 @@ impl P2pNode {
             Err(e) => return Err(e),
         };
         tracing::info!(sockets = ?endpoint.bound_sockets(), relay = ?config.relay, "peer-to-peer endpoint ready");
-        Ok(Self { endpoint, config, started: Instant::now(), conns: Mutex::new(HashMap::new()), incoming: Mutex::new(HashMap::new()) })
+        Ok(Self { endpoint, config, started: Instant::now(), conns: Mutex::new(HashMap::new()), incoming: Mutex::new(HashMap::new()), lanes: Mutex::new(HashMap::new()) })
     }
 
     pub fn id(&self) -> PublicKey {
@@ -370,6 +393,14 @@ impl P2pNode {
         Ok(conn)
     }
 
+    /// Opens one more connection to `key`, next to the one used for
+    /// everything else.
+    pub async fn lane(self: &Arc<Self>, key: PublicKey, hints: &[String]) -> Result<Lane, String> {
+        let conn = self.connect_with(key, hints, ALPN).await?;
+        self.lanes.lock().unwrap_or_else(|e| e.into_inner()).insert(conn.stable_id(), conn.clone());
+        Ok(Lane { node: self.clone(), conn })
+    }
+
     /// After a failed dial: closes every connection with `key`, including
     /// ones it opened to this node. While any connection stays open, iroh
     /// keeps sending new dials only down the path it chose before, which is
@@ -436,14 +467,10 @@ impl P2pNode {
     /// (both directions), as `(received, sent)`. `None` when not connected.
     pub fn traffic(&self, key: &PublicKey) -> Option<(u64, u64)> {
         let mut conns: Vec<Connection> = self.cached(key).into_iter().collect();
-        conns.extend(
-            self.incoming
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-                .filter(|c| c.remote_id() == *key && c.close_reason().is_none())
-                .cloned(),
-        );
+        for more in [&self.incoming, &self.lanes] {
+            let more = more.lock().unwrap_or_else(|e| e.into_inner());
+            conns.extend(more.values().filter(|c| c.remote_id() == *key && c.close_reason().is_none()).cloned());
+        }
         if conns.is_empty() {
             return None;
         }
@@ -462,8 +489,10 @@ impl P2pNode {
             stats.udp_rx.bytes + stats.udp_tx.bytes
         };
         let outgoing: u64 = self.conns.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|c| open(c)).map(bytes).sum();
-        let incoming: u64 = self.incoming.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|c| open(c)).map(bytes).sum();
-        outgoing + incoming
+        let more = |conns: &Mutex<HashMap<usize, Connection>>| -> u64 {
+            conns.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|c| open(c)).map(bytes).sum()
+        };
+        outgoing + more(&self.incoming) + more(&self.lanes)
     }
 
     /// How traffic to `key` currently flows, if connected.

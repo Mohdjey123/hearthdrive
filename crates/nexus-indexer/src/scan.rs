@@ -1,10 +1,11 @@
 use crate::Indexer;
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
-use nexus_common::types::{NewEntry, ScanState, StorageRoot};
+use nexus_common::types::{FileEntry, NewEntry, ScanState, StorageRoot};
 use nexus_common::{Code, NexusError, Result};
 use nexus_database::{Scope, SeenRows};
 use nexus_storage::paths;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -277,6 +278,60 @@ impl Indexer {
             }
         }
         Ok(())
+    }
+
+    /// Indexes files this service just put in place: (path, hash, what the
+    /// activity log says). `None` for one that is gone again.
+    pub async fn index_placed(
+        &self,
+        root: &StorageRoot,
+        files: &[(String, String, String)],
+        user_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<Vec<Option<FileEntry>>> {
+        let base = PathBuf::from(&root.absolute_path);
+        // The folders they are in too, when they are not known yet.
+        let mut folders: Vec<String> =
+            files.iter().flat_map(|(rel, ..)| rel.match_indices('/').map(|(end, _)| rel[..end].to_string())).collect();
+        folders.sort();
+        folders.dedup();
+        let disk = self.db.lock_disk(&root.id).await;
+        let look: Vec<String> = folders.iter().cloned().chain(files.iter().map(|(rel, ..)| rel.clone())).collect();
+        let known: HashSet<String> = self.db.known_paths(&root.id, &look).await?.into_iter().map(|(path, _)| path).collect();
+        folders.retain(|f| !known.contains(f));
+        let paths: Vec<String> = folders.into_iter().chain(files.iter().map(|(rel, ..)| rel.clone())).collect();
+        let entries = tokio::task::spawn_blocking(move || {
+            let look = |rel: String| std::fs::symlink_metadata(path_of(&base, &rel)).ok().map(|meta| paths::entry(rel, &meta));
+            paths.into_iter().filter_map(look).collect::<Vec<_>>()
+        })
+        .await
+        .map_err(NexusError::internal)?;
+        let placed = self.db.record_placed(&root.id, &entries, files, user_id, device_id).await?;
+        drop(disk);
+        for (rel, ..) in files {
+            let (root_id, path) = (root.id.clone(), rel.clone());
+            self.events.emit(if known.contains(rel) { Event::FileModified { root_id, path } } else { Event::FileCreated { root_id, path } });
+        }
+        Ok(placed)
+    }
+
+    /// Leaves out files the index has exactly as they are on the disk: this
+    /// service stored them itself, a moment ago.
+    pub(crate) async fn leave_known(&self, root: &StorageRoot, rels: Vec<(String, Depth)>) -> Result<Vec<(String, Depth)>> {
+        let base = PathBuf::from(&root.absolute_path);
+        let (rels, entries) = tokio::task::spawn_blocking(move || {
+            let entries: Vec<Option<NewEntry>> = rels
+                .iter()
+                .map(|(rel, _)| std::fs::symlink_metadata(path_of(&base, rel)).ok().filter(|m| m.is_file()).map(|m| paths::entry(rel.clone(), &m)))
+                .collect();
+            (rels, entries)
+        })
+        .await
+        .map_err(NexusError::internal)?;
+        let files: Vec<NewEntry> = entries.iter().flatten().cloned().collect();
+        let mut same = self.db.unchanged(&root.id, &files).await?.into_iter();
+        let known: Vec<bool> = entries.iter().map(|e| e.is_some() && same.next().unwrap_or(false)).collect();
+        Ok(rels.into_iter().zip(known).filter(|(_, known)| !known).map(|(rel, _)| rel).collect())
     }
 
     /// Brings what is inside a folder up to date. Returns the folders in it

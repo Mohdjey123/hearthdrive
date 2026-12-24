@@ -255,6 +255,10 @@ struct Known {
     indexed_at: i64,
 }
 
+const KNOWN: &str = "SELECT f.rowid AS row, j.key AS at, f.relative_path, f.parent_path, f.filename, f.is_dir, f.extension, \
+            f.mime_type, f.size, f.created_at, f.modified_at, f.indexed_at \
+     FROM json_each(?) j CROSS JOIN files f ON f.root_id = ? AND f.relative_path = j.value";
+
 impl Known {
     fn is(&self, e: &NewEntry) -> bool {
         self.relative_path == e.relative_path
@@ -275,6 +279,68 @@ impl Database {
             return Ok(());
         }
         let mut tx = self.begin_write().await?;
+        Self::upsert_in(&mut tx, root_id, entries, indexed_at).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Records files just put in place, with their hashes and a line each in
+    /// the activity log, in one write. `entries` may also hold the folders
+    /// they are in. Returns the files, in the order of `files`: (path, hash,
+    /// what the log says).
+    pub async fn record_placed(
+        &self,
+        root_id: &str,
+        entries: &[NewEntry],
+        files: &[(String, String, String)],
+        user_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<Vec<Option<FileEntry>>> {
+        let now = nexus_common::time::now_ms();
+        let mut tx = self.begin_write().await?;
+        Self::upsert_in(&mut tx, root_id, entries, now).await?;
+        let mut placed = Vec::with_capacity(files.len());
+        for (rel, hash, said) in files {
+            let file = sqlx::query_as::<_, FileEntry>(AssertSqlSafe(format!(
+                "UPDATE files SET content_hash = ?, hashed_at = ? WHERE root_id = ? AND relative_path = ? RETURNING {FILE_COLUMNS}"
+            )))
+            .bind(hash)
+            .bind(now)
+            .bind(root_id)
+            .bind(rel)
+            .fetch_optional(&mut *tx)
+            .await?;
+            placed.push(file);
+            sqlx::query("INSERT INTO activity_log (id, device_id, user_id, action, resource, timestamp) VALUES (?, ?, ?, 'file.uploaded', ?, ?)")
+                .bind(nexus_common::new_id())
+                .bind(device_id)
+                .bind(user_id)
+                .bind(said)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(placed)
+    }
+
+    /// Which of these the index already has exactly like this.
+    pub async fn unchanged(&self, root_id: &str, entries: &[NewEntry]) -> Result<Vec<bool>> {
+        let paths: Vec<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
+        let known = sqlx::query_as::<_, Known>(KNOWN)
+            .bind(serde_json::to_string(&paths).map_err(NexusError::internal)?)
+            .bind(root_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut same = vec![false; entries.len()];
+        for k in known {
+            let at = k.at as usize;
+            same[at] = k.is(&entries[at]);
+        }
+        Ok(same)
+    }
+
+    async fn upsert_in(tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>, root_id: &str, entries: &[NewEntry], indexed_at: i64) -> Result<()> {
         for part in entries.chunks(TOGETHER) {
             let sql = format!("{INSERT}{}{OR_UPDATE}", vec![ROW; part.len()].join(", "));
             // Only the usual lengths are worth remembering.
@@ -294,9 +360,8 @@ impl Database {
                     .bind(e.modified_at)
                     .bind(indexed_at);
             }
-            q.execute(&mut *tx).await?;
+            q.execute(&mut **tx).await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -316,11 +381,7 @@ impl Database {
         let paths: Vec<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
         let paths = serde_json::to_string(&paths).map_err(NexusError::internal)?;
         let _disk = self.lock_disk(root_id).await;
-        let known = sqlx::query_as::<_, Known>(
-            "SELECT f.rowid AS row, j.key AS at, f.relative_path, f.parent_path, f.filename, f.is_dir, f.extension, \
-                    f.mime_type, f.size, f.created_at, f.modified_at, f.indexed_at \
-             FROM json_each(?) j CROSS JOIN files f ON f.root_id = ? AND f.relative_path = j.value",
-        )
+        let known = sqlx::query_as::<_, Known>(KNOWN)
         .bind(paths)
         .bind(root_id)
         .fetch_all(&self.writer)

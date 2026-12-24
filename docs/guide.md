@@ -33,6 +33,7 @@ How it works: every connection is QUIC with TLS 1.3, authenticated with the two 
 * **Nothing is deleted outright.** A file removed on one side goes to the trash on the other. If a file changed on both sides, the newer one keeps its name and the other is kept beside it as `name (Device's copy date).ext`.
 * **Safety stop.** If most of a folder disappears at once (an unplugged drive, a moved folder), sync does not remove the files on the other side. It says so on the Sync page; press **Sync now** if the removal was meant.
 * **Earlier versions.** When sync, a copy or an upload with "replace" overwrites a file, the old content is kept (the last ten per file). Open **Properties** on a file to download or restore one. Restoring keeps the current content as a version too.
+* **Fast transfers.** Large files are sent in several pieces at once, small files many at a time, and of a changed large file only the parts that changed. All devices need this version for the full speed; older ones still work as before.
 * **Resumable uploads.** Files over 8 MB are uploaded in pieces. If the connection drops, the upload continues where it stopped; choosing **Retry** (even after closing the app) picks up from there.
 
 ## Backups
