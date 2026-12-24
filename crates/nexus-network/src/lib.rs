@@ -11,6 +11,8 @@
 //! The HTTP API itself still listens on loopback only. Other nodes reach it
 //! through this endpoint, and `nexus-api` decides what they may call.
 
+mod congestion;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use iroh::endpoint::{PortmapperConfig, QuicTransportConfig, VarInt, presets};
@@ -18,7 +20,7 @@ use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, Tr
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub use iroh::PublicKey as PeerKey;
@@ -496,15 +498,12 @@ pub fn route_of(conn: &Connection) -> Option<Route> {
     })
 }
 
-/// How data is sent. BBR finds the speed of a connection by measuring it.
-/// The usual way (CUBIC) takes every lost packet for a full network: on
-/// Wi-Fi or mobile data that loses one in a thousand, it fell from 600 to
-/// 23 Mbit/s in tests, while BBR kept its speed.
+/// How data is sent. See [`congestion`] for what sets the speed.
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         .send_window(SEND_WINDOW)
-        .congestion_controller_factory(std::sync::Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .congestion_controller_factory(Arc::new(congestion::Config::default()))
         .build()
 }
 

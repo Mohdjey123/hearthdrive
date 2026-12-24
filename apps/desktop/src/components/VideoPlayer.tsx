@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type Hls from 'hls.js/light'
 import type { FragmentLoaderContext, HlsConfig, LoaderCallbacks, LoaderConfiguration } from 'hls.js'
-import { contentUrl, libraryApi, type FileEntry, type VideoInfo } from '../services/api'
+import { contentUrl, isTouch, libraryApi, type FileEntry, type VideoInfo } from '../services/api'
 import { ErrorNote, Spinner, cx } from './ui'
 
 /** Containers browsers play themselves; the rest are converted (with ffmpeg). */
@@ -312,6 +312,27 @@ export function VideoPlayer({ file, prefix = '', startAt = 0, video, className, 
       v.load()
     }
   }, [source])
+
+  // Android's Back button steps back through the web view's history. Full
+  // screen has its own entry there, so Back leaves full screen and the video
+  // stays open. Leaving it any other way steps back over that entry.
+  useEffect(() => {
+    const v = ref.current
+    if (!v || !isTouch()) return
+    const onChange = () => {
+      if (document.fullscreenElement === v) history.pushState({ fullscreen: true }, '')
+      else if (history.state?.fullscreen) history.back()
+    }
+    const onPop = () => {
+      if (document.fullscreenElement === v && !history.state?.fullscreen) void document.exitFullscreen().catch(() => {})
+    }
+    v.addEventListener('fullscreenchange', onChange)
+    window.addEventListener('popstate', onPop)
+    return () => {
+      v.removeEventListener('fullscreenchange', onChange)
+      window.removeEventListener('popstate', onPop)
+    }
+  }, [])
 
   const now = !source ? '' : source.kind === 'hls' ? (playing ? quality(playing) : '') : source.kind === 'stream' ? 'converted' : source.what === 'small' ? `small copy, ${quality(info?.small?.height ?? 0)}` : 'original'
   return (

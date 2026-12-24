@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 base64 = { workspace = true }
 iroh = { workspace = true }
-# The one iroh uses: its way of setting the sending speed (BBR).
+# The one iroh uses, for how the sending speed is set (src/congestion.rs).
 noq-proto = { version = "1.4", default-features = false }
 rustls = { workspace = true }
 serde = { workspace = true }
