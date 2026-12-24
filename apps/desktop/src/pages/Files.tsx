@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowUp, ChevronRight, CopyPlus, Download, ExternalLink, Eye, FileArchive, FolderInput, FolderPlus, Globe, HardDrive, History, Info,
-  Inbox, LayoutGrid, Link2, List, Lock, Monitor, Pencil, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, WifiOff, X,
+  Gauge, Inbox, LayoutGrid, Link2, List, Lock, Monitor, Pencil, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, WifiOff, X,
 } from 'lucide-react'
 import { ShareDialog } from '../components/ShareDialog'
+import { OptimizeDialog } from '../components/OptimizeDialog'
 import { AccessBadge, Comments, ShareFolderDialog } from '../components/FolderSharing'
 import { EncryptDialog, PluginsButton } from '../components/FolderTools'
 import { AskForFilesDialog } from '../components/UploadLinks'
@@ -467,6 +468,7 @@ export function Files({ route }: { route: Route }) {
   const [sharing, setSharing] = useState<FileEntry | null>(null)
   const [sharingFolder, setSharingFolder] = useState<FileEntry | null>(null)
   const [encrypting, setEncrypting] = useState<FileEntry | null>(null)
+  const [optimizing, setOptimizing] = useState<FileEntry | null>(null)
   const [asking, setAsking] = useState<FileEntry | null>(null)
   const [dialog, setDialog] = useState<null | 'folder' | 'rename' | 'move' | 'delete'>(null)
   const [dragging, setDragging] = useState(false)
@@ -941,6 +943,9 @@ export function Files({ route }: { route: Route }) {
               {single?.is_dir && manager && !prefix && !results && (
                 <IconButton label="Share with people" onClick={() => setSharingFolder(single)}><Users className="size-4" /></IconButton>
               )}
+              {single?.is_dir && writable && !results && (
+                <IconButton label="Optimize videos" onClick={() => setOptimizing(single)}><Gauge className="size-4" /></IconButton>
+              )}
               {single?.is_dir && writable && !prefix && !results && (
                 <IconButton label="Encrypt or decrypt" onClick={() => setEncrypting(single)}><Lock className="size-4" /></IconButton>
               )}
@@ -1152,6 +1157,7 @@ export function Files({ route }: { route: Route }) {
       {fetching && root && (
         <FetchDialog fapi={fapi} rootId={root.id} path={path} where={`${where}${root.name}${path ? ` / ${path}` : ''}`} onClose={() => setFetching(false)} />
       )}
+      {optimizing && <OptimizeDialog folder={optimizing} fapi={fileApi(prefixOf(optimizing))} onClose={() => setOptimizing(null)} />}
       {encrypting && <EncryptDialog folder={encrypting} onClose={() => setEncrypting(null)} />}
       {asking && rootId && (
         <AskForFilesDialog root_id={rootId} path={asking.relative_path} name={asking.filename} onClose={() => setAsking(null)} />

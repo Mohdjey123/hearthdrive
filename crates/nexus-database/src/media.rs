@@ -201,7 +201,8 @@ impl Database {
 
     fn photo_query(&self, select: &str, f: &PhotoFilter) -> QueryBuilder<Sqlite> {
         let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
-            "SELECT {select} FROM media_info m JOIN files f ON f.id = m.file_id WHERE m.kind = "
+            "SELECT {select} FROM media_info m JOIN files f ON f.id = m.file_id \
+             WHERE f.id NOT IN (SELECT copy_id FROM optimized WHERE copy_id IS NOT NULL) AND m.kind = "
         ));
         q.push_bind(f.kind.clone().unwrap_or_else(|| "photo".into()));
         if let Some(roots) = &f.roots {
@@ -439,7 +440,7 @@ impl Database {
     /// films, episodes or home videos (`media_type`).
     pub async fn library_items(&self, f: &LibraryFilter, limit: i64) -> Result<Vec<MediaItem>> {
         let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
-            "SELECT {} FROM media_info m JOIN files f ON f.id = m.file_id WHERE 1 = 1",
+            "SELECT {} FROM media_info m JOIN files f ON f.id = m.file_id WHERE f.id NOT IN (SELECT copy_id FROM optimized WHERE copy_id IS NOT NULL)",
             prefixed("f")
         ));
         if let Some(roots) = &f.roots {

@@ -5,6 +5,7 @@ use super::audit;
 use crate::auth::{AuthUser, Need, authenticate, bearer};
 use crate::error::ApiResult;
 use crate::state::{AppState, SharedState};
+use crate::video::ffmpeg;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -142,18 +143,6 @@ pub async fn set_playback(
 
 // ---------------------------------------------------------------------------
 // Converting videos for playback (only with ffmpeg installed)
-
-fn ffmpeg() -> Option<std::path::PathBuf> {
-    static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-            std::env::var_os("PATH")
-                .map(|paths| std::env::split_paths(&paths).map(|p| p.join(exe)).find(|p| p.is_file()))
-                .flatten()
-        })
-        .clone()
-}
 
 #[derive(Serialize)]
 pub struct Capabilities {

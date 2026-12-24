@@ -75,7 +75,23 @@ export interface FileComment {
   author: string
   body: string
   created_at: number
+  /** The moment of a video it is about. */
+  at_ms?: number | null
   can_delete: boolean
+}
+/** Small copies of a folder's videos. */
+export interface OptimizeState {
+  on: boolean
+  height: number
+  available: boolean
+  inside: string | null
+  videos: number
+  done: number
+  small: number
+  failed: number
+  video_bytes: number
+  copy_bytes: number
+  working: { name: string; progress: number } | null
 }
 export interface FileDetails extends FileEntry { root: RootSummary }
 export interface FoundItem extends FileEntry { root_name: string }
@@ -250,6 +266,22 @@ export interface Playback { file_id: string; position_ms: number; duration_ms: n
 export type LibraryItem = FileEntry & { media: MediaInfo; playback: Playback | null }
 export interface MusicAlbum { album: string; artist: string; year: number | null; tracks: number; duration_ms: number; first_file: string }
 export interface LibraryCapabilities { transcode: boolean; ocr: boolean; faces: boolean; ocr_images: boolean }
+/** How a video can be watched. URLs are the API's own. */
+export interface VideoInfo {
+  size: number
+  duration_ms: number | null
+  width: number | null
+  height: number | null
+  codec: string | null
+  pixels: string | null
+  audio: string | null
+  hdr: boolean
+  kbps: number | null
+  original: string
+  adaptive: string | null
+  qualities: { height: number; kbps: number }[]
+  small: { file_id: string; height: number; size: number; url: string } | null
+}
 export interface FileTag { tag: string; auto: boolean; added_by: string; added_at: number }
 export interface DocText { method: string | null; chars: number; read_at: number; error: string | null }
 
@@ -263,6 +295,7 @@ export function libraryApi(prefix = '') {
     continueWatching: () => request<(FileEntry & { media: MediaInfo; playback: Playback })[]>('GET', `${prefix}/playback`),
     playback: (id: string) => request<Playback | null>('GET', `${prefix}/playback/${id}`),
     savePlayback: (id: string, b: { position_ms: number; duration_ms?: number; device?: string }) => request<void>('PUT', `${prefix}/playback/${id}`, b),
+    video: (id: string) => request<VideoInfo>('GET', `${prefix}/files/${id}/video`),
     streamLink: (id: string) => request<{ url: string }>('POST', `${prefix}/files/${id}/stream-link`),
     tags: () => request<{ tag: string; files: number }[]>('GET', `${prefix}/tags`),
     fileTags: (id: string) => request<{ tags: FileTag[]; text: DocText | null }>('GET', `${prefix}/files/${id}/tags`),
@@ -1065,7 +1098,10 @@ function createFileApi(prefix: string) {
     deleteShare: (id: string) => r<void>('DELETE', `/shares/${id}`),
     sharedWithMe: () => r<SharedWithMe[]>('GET', '/shared-folders/mine'),
     comments: (id: string) => r<FileComment[]>('GET', `/files/${id}/comments`),
-    addComment: (id: string, body: string) => r<FileComment>('POST', `/files/${id}/comments`, { body }),
+    addComment: (id: string, body: string, at_ms?: number) => r<FileComment>('POST', `/files/${id}/comments`, { body, at_ms }),
+    optimize: (id: string) => r<OptimizeState>('GET', `/files/${id}/optimize`),
+    setOptimize: (id: string, height: number) => r<OptimizeState>('PUT', `/files/${id}/optimize`, { height }),
+    stopOptimize: (id: string) => r<void>('DELETE', `/files/${id}/optimize`),
     deleteComment: (id: string, comment: string) => r<void>('DELETE', `/files/${id}/comments/${comment}`),
     shareServices: () => r<ShareServices>('GET', '/shares/services'),
     /** Empty restores the default; a field left out stays as it is. */

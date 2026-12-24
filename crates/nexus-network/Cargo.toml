@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 base64 = { workspace = true }
 iroh = { workspace = true }
+# The one iroh uses: its way of setting the sending speed (BBR).
+noq-proto = { version = "1.4", default-features = false }
 rustls = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }

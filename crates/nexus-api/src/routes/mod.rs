@@ -27,6 +27,7 @@ pub mod updates;
 pub mod uploads;
 pub mod users;
 pub mod vdrive;
+pub mod video;
 
 use crate::auth::AuthUser;
 use crate::state::AppState;

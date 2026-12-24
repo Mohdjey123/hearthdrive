@@ -26,6 +26,7 @@ mod sync;
 mod trash;
 mod upload_links;
 mod users;
+mod video;
 
 pub use api_tokens::ApiToken;
 pub use disk::{SeenRows, Walk};
@@ -43,6 +44,7 @@ pub use shares::{NewShare, Share};
 pub use sharing::{Comment, FolderAccess, FolderGrant, FolderMember, SharedFolder};
 pub use upload_links::{NewUploadLink, UploadLink};
 pub use snapshots::{NewSnapshotSet, Schedule, Snapshot, SnapshotFile, SnapshotSet};
+pub use video::{COPIES_FOLDER, OptimizeCounts, OptimizeFolder, OptimizedCopy};
 pub use sync::{FileVersion, Fingerprints, HeldFile, NewSyncPair, StateChange, SyncPair, SyncState, UploadSession};
 
 use nexus_common::Result;

@@ -4313,6 +4313,7 @@ version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "iroh",
+ "noq-proto",
  "rustls",
  "serde",
  "tokio",

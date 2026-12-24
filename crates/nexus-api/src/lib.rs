@@ -45,6 +45,7 @@ mod state;
 pub mod tokens;
 pub mod upload_links;
 pub mod vault;
+pub mod video;
 
 pub use state::{AppState, NodeInfo, SharedState};
 
@@ -82,7 +83,7 @@ const UI_CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws
 
 /// The API's routes, under `/api/v1`.
 pub(crate) fn api_routes(state: SharedState) -> Router {
-    use routes::{backup, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive};
+    use routes::{backup, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive, video as videos};
     Router::new()
         .route("/health", get(system::health))
         .route("/setup/status", get(system::setup_status))
@@ -270,6 +271,9 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
         .route("/files/{id}/thumbnail", get(photos::thumbnail))
         .route("/files/{id}/stream", get(library::stream))
         .route("/files/{id}/stream-link", post(library::stream_link))
+        .route("/files/{id}/video", get(videos::info))
+        .route("/files/{id}/hls", get(videos::hls))
+        .route("/files/{id}/optimize", get(videos::optimize).put(videos::set_optimize).delete(videos::stop_optimize))
         .route("/files/{id}/tags", get(library::file_tags).put(library::set_file_tags))
         .route("/files/{id}/restore", post(files::restore))
         .route("/files/{id}/comments", get(sharing::comments).post(sharing::add_comment))

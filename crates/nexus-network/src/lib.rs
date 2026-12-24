@@ -13,7 +13,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use iroh::endpoint::{PortmapperConfig, presets};
+use iroh::endpoint::{PortmapperConfig, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -37,6 +37,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long the endpoint may look for a relay before reporting "local only".
 const STARTUP_GRACE: Duration = Duration::from_secs(20);
 const MAX_HINTS: usize = 8;
+/// Bytes one download may have on the way. The usual 1.25 MB holds it to
+/// 200 Mbit/s between devices 50 ms apart. Not more than this: with half of a
+/// larger window lost, QUIC runs out of room to put the rest in order
+/// (1024 gaps) and drops the connection.
+const STREAM_WINDOW: u32 = 2400 * 1024;
+const SEND_WINDOW: u64 = 32 * 1024 * 1024;
 
 /// Which relay servers to use when a direct connection is not possible.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +496,18 @@ pub fn route_of(conn: &Connection) -> Option<Route> {
     })
 }
 
+/// How data is sent. BBR finds the speed of a connection by measuring it.
+/// The usual way (CUBIC) takes every lost packet for a full network: on
+/// Wi-Fi or mobile data that loses one in a thousand, it fell from 600 to
+/// 23 Mbit/s in tests, while BBR kept its speed.
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
+        .send_window(SEND_WINDOW)
+        .congestion_controller_factory(std::sync::Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .build()
+}
+
 async fn bind(secret: [u8; 32], config: &P2pConfig, port: Option<u16>) -> Result<Endpoint, String> {
     let mut builder = if config.address_lookup {
         Endpoint::builder(presets::N0)
@@ -499,6 +517,7 @@ async fn bind(secret: [u8; 32], config: &P2pConfig, port: Option<u16>) -> Result
     builder = builder
         .secret_key(SecretKey::from_bytes(&secret))
         .alpns(vec![ALPN.to_vec(), LINK_ALPN.to_vec()])
+        .transport_config(transport())
         .relay_mode(config.relay_mode()?);
     if !config.portmapper {
         builder = builder.portmapper_config(PortmapperConfig::Disabled);

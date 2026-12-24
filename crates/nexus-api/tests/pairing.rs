@@ -1507,3 +1507,133 @@ async fn extra_copies_keep_removed_files_and_repair_damage() {
     let root = health["roots"].as_array().unwrap().iter().find(|r| r["id"] == here).unwrap().clone();
     assert_eq!(root["last_check"]["damaged"], 0, "{root}");
 }
+
+/// A test video: a moving picture and two sound tracks, with a timecode.
+fn make_video(path: &std::path::Path, size: &str, secs: u32, codec: &[&str]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let out = std::process::Command::new(nexus_api::video::ffmpeg().unwrap())
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=25"), "-f", "lavfi", "-i", "sine=440:r=48000"])
+        .args(["-t", &secs.to_string(), "-map", "0:v", "-map", "1:a", "-map", "1:a", "-timecode", "01:02:03:04"])
+        .args(codec)
+        .args(["-c:a", "aac"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn videos_play_in_qualities_and_get_small_copies() {
+    if nexus_api::video::ffmpeg().is_none() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let (pc, laptop) = (node("PC").await, node("Laptop").await);
+    laptop.pair_with(&pc).await;
+    let film = pc.storage.path().join("Film");
+    // Something a browser cannot play, on its side, longer than two pieces.
+    make_video(&film.join("Day 1").join("A001.mkv"), "1280x720", 10, &["-c:v", "libx264", "-preset", "ultrafast", "-qp", "8"]);
+    make_video(&film.join("small.mp4"), "320x180", 2, &["-c:v", "libx264", "-preset", "ultrafast"]);
+    // A file of the user's own where a copy would go.
+    std::fs::create_dir_all(film.join("Optimized").join("Day 1")).unwrap();
+    std::fs::write(film.join("Optimized").join("Day 1").join("A001.mp4"), b"mine").unwrap();
+    std::fs::write(film.join("broken.mov"), b"not a video").unwrap();
+    let root = pc.add_root(pc.storage.path()).await;
+    let id_of = async |rel: &str| pc.state.db.get_file_by_path(&root, rel).await.unwrap().map(|f| f.id);
+    let (folder, clip) = (id_of("Film").await.unwrap(), id_of("Film/Day 1/A001.mkv").await.unwrap());
+    let proxy = format!("/peers/{}/proxy", pc.device_id());
+    let routed = |url: &str| format!("{}{}", laptop.base.trim_end_matches("/api/v1"), url.replacen("/api/v1", &format!("/api/v1{proxy}"), 1));
+
+    // From the other device: what it is, the qualities, their pieces.
+    let (s, v) = laptop.call(Method::GET, &format!("{proxy}/files/{clip}/video"), None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64(), v["codec"].as_str()), (Some(1280), Some(720), Some("h264")), "{v}");
+    assert_eq!(v["qualities"].as_array().unwrap().iter().map(|q| q["height"].as_u64().unwrap()).collect::<Vec<_>>(), [720, 480, 360]);
+    assert!(v["small"].is_null());
+    let master = routed(v["adaptive"].as_str().unwrap());
+    let text = async |url: &str| {
+        let res = reqwest::get(url).await.unwrap();
+        assert_eq!(res.status(), 200, "{url}");
+        res.text().await.unwrap()
+    };
+    let list = text(&master).await;
+    let line = list.lines().find(|l| l.contains("v=360")).unwrap().to_string();
+    let base = master.split("hls?").next().unwrap().to_string();
+    let pieces = text(&format!("{base}{line}")).await;
+    let urls: Vec<String> = pieces.lines().filter(|l| l.starts_with("hls?")).map(|l| format!("{base}{l}")).collect();
+    assert_eq!(urls.len(), 3, "{pieces}");
+    // The last one first, as after a jump, then all of them in order.
+    let dir = tempfile::tempdir().unwrap();
+    let mut whole = Vec::new();
+    for i in [2usize, 0, 1, 2] {
+        let res = reqwest::get(&urls[i]).await.unwrap();
+        assert_eq!((res.status().as_u16(), res.headers()["content-type"].to_str().unwrap()), (200, "video/mp2t"));
+        let bytes = res.bytes().await.unwrap();
+        std::fs::write(dir.path().join(format!("{i}.ts")), &bytes).unwrap();
+        let p = nexus_api::video::probe_path(&dir.path().join(format!("{i}.ts"))).await.unwrap();
+        assert_eq!((p.width, p.height, p.codec.as_str(), p.audio.as_deref()), (640, 360, "h264", Some("aac")));
+        assert!(p.duration_ms.abs_diff(if i == 2 { 2000 } else { 4000 }) < 250, "piece {i}: {} ms", p.duration_ms);
+        if !(whole.is_empty() && i == 2) {
+            whole.extend_from_slice(&bytes);
+        }
+    }
+    // Pieces from different runs join up.
+    std::fs::write(dir.path().join("whole.ts"), &whole).unwrap();
+    let p = nexus_api::video::probe_path(&dir.path().join("whole.ts")).await.unwrap();
+    assert!(p.duration_ms.abs_diff(10_000) < 250, "{} ms", p.duration_ms);
+    // Without a ticket, or for a piece that is not there: nothing.
+    let bare = urls[0].split("&ticket").next().unwrap();
+    assert_eq!(reqwest::get(bare).await.unwrap().status(), 401);
+    assert_eq!(reqwest::get(urls[0].replace("n=0", "n=9")).await.unwrap().status(), 404);
+
+    // Small copies, turned on from the other device.
+    pc.state.video.no_wait.store(true, std::sync::atomic::Ordering::Relaxed);
+    nexus_api::video::spawn(pc.state.clone());
+    let optimize = format!("{proxy}/files/{folder}/optimize");
+    let (s, v) = laptop.call(Method::PUT, &optimize, Some(json!({"height": 100}))).await;
+    assert_eq!(s, 400, "{v}");
+    let (s, v) = laptop.call(Method::PUT, &optimize, Some(json!({"height": 540}))).await;
+    assert_eq!((s, v["on"].as_bool()), (200, Some(true)), "{v}");
+    let finished = async |videos: i64| {
+        for _ in 0..300 {
+            let (_, v) = laptop.call(Method::GET, &optimize, None).await;
+            if v["videos"] == videos && ["done", "small", "failed"].iter().map(|k| v[k].as_i64().unwrap()).sum::<i64>() == videos {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the copies were not finished");
+    };
+    let v = finished(3).await;
+    assert_eq!((v["done"].as_i64(), v["small"].as_i64(), v["failed"].as_i64()), (Some(1), Some(1), Some(1)), "{v}");
+    assert!(v["copy_bytes"].as_i64().unwrap() * 2 < v["video_bytes"].as_i64().unwrap(), "{v}");
+    let copies = film.join("Optimized").join("Day 1");
+    assert_eq!(std::fs::read(copies.join("A001.mp4")).unwrap(), b"mine");
+    let made = copies.join("A001.mkv.mp4");
+    let p = nexus_api::video::probe_path(&made).await.unwrap();
+    assert_eq!((p.width, p.height), (960, 540));
+    let said = std::process::Command::new(nexus_api::video::ffmpeg().unwrap()).arg("-i").arg(&made).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert_eq!(said.matches("Audio: aac").count(), 2, "{said}");
+    assert!(said.contains("01:02:03:04"), "{said}");
+
+    // It is offered for watching, and is no home video of its own.
+    let (_, v) = laptop.call(Method::GET, &format!("{proxy}/files/{clip}/video"), None).await;
+    assert_eq!(v["small"]["height"], 540, "{v}");
+    assert_eq!(reqwest::get(routed(v["small"]["url"].as_str().unwrap())).await.unwrap().status(), 200);
+
+    // Another size replaces our copy, and still not the user's file.
+    let (s, v) = laptop.call(Method::PUT, &optimize, Some(json!({"height": 720}))).await;
+    assert_eq!(s, 200, "{v}");
+    finished(3).await;
+    assert_eq!(nexus_api::video::probe_path(&made).await.unwrap().height, 720);
+    assert_eq!(std::fs::read(copies.join("A001.mp4")).unwrap(), b"mine");
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 2);
+
+    // Off: new videos get none, and the copies stay.
+    let (s, _) = laptop.call(Method::DELETE, &optimize, None).await;
+    assert_eq!(s, 204);
+    let (_, v) = laptop.call(Method::GET, &optimize, None).await;
+    assert_eq!(v["on"], false);
+    assert!(made.exists());
+}

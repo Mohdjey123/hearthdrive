@@ -679,7 +679,7 @@ async fn shared_folders_drop_folders_and_comments() {
     let comments = format!("/api/v1/files/{photo}/comments");
     let (s, _) = call(app, Method::POST, &comments, Some(&anna), Some(json!({"body": "  "}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, mine) = call(app, Method::POST, &comments, Some(&anna), Some(json!({"body": "Lovely light here"}))).await;
+    let (s, mine) = call(app, Method::POST, &comments, Some(&anna), Some(json!({"body": "Lovely light here", "at_ms": 42_500}))).await;
     assert_eq!(s, StatusCode::CREATED, "{mine}");
     assert_eq!(mine["author"], "anna");
     let (s, theirs) = call(app, Method::POST, &comments, Some(&bob), Some(json!({"body": "Print this one"}))).await;
@@ -688,6 +688,7 @@ async fn shared_folders_drop_folders_and_comments() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v.as_array().unwrap().len(), 2);
     assert_eq!(v[0]["body"], "Lovely light here");
+    assert_eq!((v[0]["at_ms"].as_i64(), v[1]["at_ms"].as_i64()), (Some(42_500), None));
     assert_eq!(v[0]["can_delete"], false);
     assert_eq!(v[1]["can_delete"], true);
     let (s, _) = call(app, Method::GET, &comments, Some(&carl), None).await;

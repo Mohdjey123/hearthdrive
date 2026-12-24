@@ -345,6 +345,19 @@ pub fn transfer_range(offset: u64, len: u64, file_size: u64, min_len: u64) -> (u
     (start.min(file_size), end.saturating_sub(start.min(file_size)))
 }
 
+/// How much to fetch for a read at `offset`, given where the last fetch of
+/// the same file ended and how long it was. A file read from front to back
+/// (a video, a copy) gets twice as much each time, so it stops less and less
+/// often to ask for more; a jump starts small again.
+pub fn read_ahead(last: Option<(u64, u64)>, offset: u64, least: u64, most: u64) -> u64 {
+    match last {
+        Some((end, len)) if offset >= end.saturating_sub(4096) && offset <= end.saturating_add(least) => {
+            len.max(least).saturating_mul(2).min(most)
+        }
+        _ => least,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +525,21 @@ mod tests {
         assert_eq!(transfer_range(4096, 4096, 6000, 16 * MB), (4096, 6000 - 4096));
         // Past the end: nothing.
         assert_eq!(transfer_range(8192, 4096, 6000, 0), (6000, 0));
+    }
+
+    #[test]
+    fn reading_on_fetches_more_each_time() {
+        const MB: u64 = 1024 * 1024;
+        let ahead = |last, offset| read_ahead(last, offset, 16 * MB, 128 * MB);
+        assert_eq!(ahead(None, 0), 16 * MB);
+        assert_eq!(ahead(Some((16 * MB, 16 * MB)), 16 * MB), 32 * MB);
+        assert_eq!(ahead(Some((48 * MB, 32 * MB)), 48 * MB + 100), 64 * MB);
+        assert_eq!(ahead(Some((300 * MB, 128 * MB)), 300 * MB), 128 * MB);
+        // A jump back or far on.
+        assert_eq!(ahead(Some((48 * MB, 32 * MB)), 10 * MB), 16 * MB);
+        assert_eq!(ahead(Some((48 * MB, 32 * MB)), 900 * MB), 16 * MB);
+        // After the short end of a file was read, as players do first.
+        assert_eq!(ahead(Some((900 * MB, 4096)), 0), 16 * MB);
     }
 
     #[test]

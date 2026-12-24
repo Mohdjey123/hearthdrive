@@ -214,6 +214,7 @@ pub async fn run_with(
     nexus_api::peers::spawn_peer_monitor(state.clone());
     nexus_api::nearby::spawn(state.clone());
     nexus_api::media::spawn(state.clone());
+    nexus_api::video::spawn(state.clone());
     nexus_api::documents::spawn(state.clone());
     nexus_api::automation::spawn(state.clone());
     nexus_api::programs::spawn(state.clone());

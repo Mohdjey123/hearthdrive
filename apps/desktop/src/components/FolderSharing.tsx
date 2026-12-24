@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import { MessageSquare, Monitor, Trash2, User, UserPlus, Users, X } from 'lucide-react'
 import {
   api, type Device, type FileApi, type FileComment, type FileEntry, type FolderAccess, type PeopleGroup, type Person, type SharedFolder,
@@ -216,8 +216,21 @@ export function ShareFolderDialog({ target, onClose, onSaved }: {
   )
 }
 
+/** `1:02:03` for a moment in a video. */
+function clock(ms: number) {
+  const s = Math.floor(ms / 1000)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`
+}
+
 /** Comments on a file, for everyone who may open it. */
-export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
+export function Comments({ file, fapi, video }: {
+  file: FileEntry
+  fapi: FileApi
+  /** The player next to them: comments can be about a moment of the video. */
+  video?: RefObject<HTMLVideoElement | null>
+}) {
+  const [moment, setMoment] = useState<number | null>(null)
   const [comments, setComments] = useState<FileComment[] | null>(null)
   const [error, setError] = useState('')
   const [text, setText] = useState('')
@@ -227,6 +240,7 @@ export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
     let live = true
     setComments(null)
     setError('')
+    setMoment(null)
     fapi
       .comments(file.id)
       .then((c) => live && setComments(c))
@@ -239,9 +253,10 @@ export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
     if (!body) return
     setBusy(true)
     try {
-      const c = await fapi.addComment(file.id, body)
+      const c = await fapi.addComment(file.id, body, moment ?? undefined)
       setComments((all) => [...(all ?? []), c])
       setText('')
+      setMoment(null)
     } catch (e) {
       toastError(e)
     } finally {
@@ -274,6 +289,20 @@ export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
               {comments.map((c) => (
                 <li key={c.id} className="group">
                   <div className="flex items-center gap-1.5 text-[11.5px] text-subtle">
+                    {c.at_ms != null && (
+                      <button
+                        className="rounded bg-accent-soft px-1.5 py-0.5 font-medium text-accent tabular disabled:cursor-default"
+                        disabled={!video}
+                        title={video ? 'Go to this moment' : undefined}
+                        onClick={() => {
+                          if (!video?.current) return
+                          video.current.currentTime = c.at_ms! / 1000
+                          video.current.pause()
+                        }}
+                      >
+                        {clock(c.at_ms)}
+                      </button>
+                    )}
                     <span className="font-medium text-fg">{c.author}</span>
                     <span>{formatRelative(c.created_at)}</span>
                     {c.can_delete && (
@@ -293,7 +322,11 @@ export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
           )}
           <textarea
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              // The moment they began to write about.
+              if (video?.current && !text && e.target.value) setMoment(Math.round(video.current.currentTime * 1000))
+              setText(e.target.value)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void post()
             }}
@@ -302,7 +335,13 @@ export function Comments({ file, fapi }: { file: FileEntry; fapi: FileApi }) {
             placeholder="Add a comment"
             className="w-full resize-y rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-fg outline-none placeholder:text-subtle focus:border-accent"
           />
-          <div className="mt-1.5 flex justify-end">
+          <div className="mt-1.5 flex items-center justify-end gap-3">
+            {video && moment !== null && text && (
+              <span className="flex items-center gap-1.5 text-[12px] text-muted">
+                At {clock(moment)}
+                <button className="underline hover:text-fg" onClick={() => setMoment(null)}>Whole video</button>
+              </span>
+            )}
             <Button size="sm" loading={busy} disabled={!text.trim()} onClick={() => void post()}>Comment</Button>
           </div>
         </>

@@ -461,8 +461,8 @@ function DocumentsPanel() {
         <Row label="Videos">
           <div className="text-[13px]">
             {c.transcode
-              ? 'Videos browsers cannot play (MKV, AVI, WMV…) are converted while they play, with the ffmpeg found on this computer.'
-              : 'Videos browsers cannot play (MKV, AVI, WMV…) can be converted while they play once ffmpeg is installed on this computer and on its PATH. HearthDrive does not download it.'}
+              ? 'Videos play in a quality that fits the connection, formats browsers cannot play (MKV, AVI, WMV…) are converted, and folders can get small copies of their videos, with the ffmpeg found on this computer.'
+              : 'Once ffmpeg is installed on this computer and on its PATH, videos play in a quality that fits the connection, formats browsers cannot play (MKV, AVI, WMV…) are converted, and folders can get small copies of their videos. HearthDrive does not download it.'}
           </div>
         </Row>
       </div>

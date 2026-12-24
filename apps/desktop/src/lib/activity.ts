@@ -36,6 +36,8 @@ export const ACTIONS: Record<string, string> = {
   'folder.share.changed': 'Changed a shared folder',
   'folder.unshared': 'Stopped sharing a folder',
   'comment.added': 'Commented',
+  'video.optimize_on': 'Small copies of videos on',
+  'video.optimize_off': 'Small copies of videos off',
   'update.received': 'Received an update',
   'device.introduced': 'Device introduced',
   'devices.introduce.enabled': 'Device introductions on',

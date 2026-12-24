@@ -1,9 +1,11 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Share2, Tag } from 'lucide-react'
 import { androidBridge, contentUrl, fileApi, isMobile, libraryApi, type ArchiveListing, type DocText, type FileEntry, type FileTag } from '../services/api'
 import { startActivity, toast, toastError } from './Toasts'
 import { formatBytes, formatDate, previewKind } from '../lib/format'
 import { FileIcon } from './FileIcon'
+import { Comments } from './FolderSharing'
+import { VideoPlayer } from './VideoPlayer'
 import { Button, IconButton, Modal, Spinner, cx } from './ui'
 
 const PdfViewer = lazy(() => import('./PdfViewer').then((m) => ({ default: m.PdfViewer })))
@@ -245,7 +247,8 @@ export function FilePreview({ file, siblings, onNavigate, onClose, prefix = '' }
   prefix?: string
 }) {
   const kind = file ? previewKind(file) : null
-  const url = useContentUrl(file, kind !== null && kind !== 'archive', prefix)
+  const url = useContentUrl(file, kind !== null && kind !== 'archive' && kind !== 'video', prefix)
+  const video = useRef<HTMLVideoElement>(null)
   const previewable = siblings.filter((s) => previewKind(s) !== null)
   const index = file ? previewable.findIndex((s) => s.id === file.id) : -1
   const prev = index > 0 ? previewable[index - 1] : null
@@ -254,6 +257,8 @@ export function FilePreview({ file, siblings, onNavigate, onClose, prefix = '' }
   useEffect(() => {
     if (!file) return
     const onKey = (e: KeyboardEvent) => {
+      // Arrows move the text cursor, or jump within a video.
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, video')) return
       if (e.key === 'ArrowLeft' && prev) onNavigate(prev)
       if (e.key === 'ArrowRight' && next) onNavigate(next)
     }
@@ -318,14 +323,17 @@ export function FilePreview({ file, siblings, onNavigate, onClose, prefix = '' }
             </div>
           ) : kind === 'archive' ? (
             <ArchivePreview file={file} prefix={prefix} />
+          ) : kind === 'video' ? (
+            <div className="w-full self-start">
+              <VideoPlayer key={file.id} file={file} prefix={prefix} video={video} className="max-h-[62vh]" />
+              <Comments file={file} fapi={fileApi(prefix)} video={video} />
+            </div>
           ) : !url ? (
             <Spinner />
           ) : kind === 'pdf' ? (
             <Suspense fallback={<Spinner />}><PdfViewer url={url} /></Suspense>
           ) : kind === 'image' ? (
             <img src={needsConversion(file) ? url.replace('/content?', '/thumbnail?size=1024&') : url} alt={file.filename} className="max-h-[68vh] max-w-full rounded object-contain" />
-          ) : kind === 'video' ? (
-            <video src={url} controls autoPlay className="max-h-[68vh] max-w-full rounded bg-black" />
           ) : kind === 'audio' ? (
             <audio src={url} controls autoPlay className="w-full" />
           ) : (

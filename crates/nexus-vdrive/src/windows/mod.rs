@@ -15,7 +15,7 @@ mod register;
 
 use crate::Context;
 use crate::client::{ClientError, EntryInfo};
-use crate::tree::{self, Change, Child, Identity, Local, transfer_range};
+use crate::tree::{self, Change, Child, Identity, Local, read_ahead, transfer_range};
 use futures_util::StreamExt;
 use nexus_common::events::Event;
 use ops::Attrs;
@@ -36,6 +36,10 @@ use windows::core::PCWSTR;
 /// Bytes fetched at least per request, so reading a file in small pieces
 /// does not cost a network round trip per piece.
 const READ_AHEAD: u64 = 16 * 1024 * 1024;
+/// The most fetched per request, once a file is read from front to back.
+const READ_AHEAD_MOST: u64 = 128 * 1024 * 1024;
+/// The first bytes are handed over sooner, so opening a file is quick.
+const FIRST_CHUNK: usize = 256 * 1024;
 /// Bytes handed to Windows per data transfer (a multiple of 4 KiB).
 const CHUNK: usize = 1024 * 1024;
 /// How often a device's storage is checked for changes at most.
@@ -78,6 +82,8 @@ struct Shared {
     listed: Mutex<HashMap<PathBuf, Option<Identity>>>,
     /// Downloads in progress, by transfer key.
     transfers: Mutex<HashMap<i64, Vec<(u64, tokio::task::AbortHandle)>>>,
+    /// Where the last fetch of each file ended, and its length.
+    reading: Mutex<HashMap<PathBuf, (u64, u64)>>,
     next_transfer: std::sync::atomic::AtomicU64,
     /// What each storage location looked like at the last check.
     fingerprints: Mutex<HashMap<String, String>>,
@@ -189,6 +195,7 @@ impl Provider {
             root: root.clone(),
             listed: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
+            reading: Mutex::new(HashMap::new()),
             next_transfer: Default::default(),
             fingerprints: Mutex::new(HashMap::new()),
             checked: Mutex::new(HashMap::new()),
@@ -621,7 +628,16 @@ fn fix_identities(shared: &Shared, path: &Path, new_rel: &str) {
 /// error, never an empty or partly wrong file.
 async fn fetch_data(shared: &Arc<Shared>, r: &Request, offset: u64, required: u64) {
     let file_size = r.file_size.max(0) as u64;
-    let (start, len) = transfer_range(offset, required, file_size, READ_AHEAD);
+    let (start, len) = {
+        let mut reading = shared.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let ahead = read_ahead(reading.get(&r.path).copied(), offset, READ_AHEAD, READ_AHEAD_MOST);
+        let (start, len) = transfer_range(offset, required, file_size, ahead);
+        if reading.len() > 1000 {
+            reading.clear();
+        }
+        reading.insert(r.path.clone(), (start + len, len));
+        (start, len)
+    };
     // Fails what is left of the request, from `at` on.
     let fail = |at: u64, status: NTSTATUS| {
         let end = (start + len).max(offset + required);
@@ -665,7 +681,7 @@ async fn fetch_data(shared: &Arc<Shared>, r: &Request, offset: u64, required: u6
     let end = start + len;
     while at < end {
         // Fill up to a whole piece, or to the end of the range.
-        let want = ((end - at) as usize).min(CHUNK);
+        let want = ((end - at) as usize).min(if at == start { FIRST_CHUNK } else { CHUNK });
         while buf.len() < want {
             match stream.next().await {
                 Some(Ok(bytes)) => buf.extend_from_slice(&bytes),

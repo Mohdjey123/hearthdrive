@@ -79,6 +79,8 @@ pub struct Comment {
     pub author_key: String,
     pub body: String,
     pub created_at: i64,
+    /// The moment of a video it is about.
+    pub at_ms: Option<i64>,
 }
 
 type FolderRow = (String, String, String, String, String, i64);
@@ -254,7 +256,7 @@ impl Database {
 
     // -- comments -------------------------------------------------------------
 
-    pub async fn add_comment(&self, file_id: &str, root_id: &str, author: &str, author_key: &str, body: &str) -> Result<Comment> {
+    pub async fn add_comment(&self, file_id: &str, root_id: &str, author: &str, author_key: &str, body: &str, at_ms: Option<i64>) -> Result<Comment> {
         let comment = Comment {
             id: new_id(),
             file_id: file_id.into(),
@@ -263,9 +265,10 @@ impl Database {
             author_key: author_key.into(),
             body: body.into(),
             created_at: now_ms(),
+            at_ms,
         };
         sqlx::query(
-            "INSERT INTO file_comments (id, file_id, root_id, author, author_key, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO file_comments (id, file_id, root_id, author, author_key, body, created_at, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&comment.id)
         .bind(&comment.file_id)
@@ -274,6 +277,7 @@ impl Database {
         .bind(&comment.author_key)
         .bind(&comment.body)
         .bind(comment.created_at)
+        .bind(comment.at_ms)
         .execute(&self.writer)
         .await?;
         Ok(comment)
@@ -281,7 +285,7 @@ impl Database {
 
     pub async fn comments_of(&self, file_id: &str) -> Result<Vec<Comment>> {
         Ok(sqlx::query_as::<_, Comment>(
-            "SELECT id, file_id, root_id, author, author_key, body, created_at FROM file_comments \
+            "SELECT id, file_id, root_id, author, author_key, body, created_at, at_ms FROM file_comments \
              WHERE file_id = ? ORDER BY created_at, id",
         )
         .bind(file_id)
@@ -291,7 +295,7 @@ impl Database {
 
     pub async fn get_comment(&self, id: &str) -> Result<Comment> {
         sqlx::query_as::<_, Comment>(
-            "SELECT id, file_id, root_id, author, author_key, body, created_at FROM file_comments WHERE id = ?",
+            "SELECT id, file_id, root_id, author, author_key, body, created_at, at_ms FROM file_comments WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)

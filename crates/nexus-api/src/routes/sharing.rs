@@ -488,6 +488,9 @@ pub async fn comments(State(s): State<SharedState>, user: AuthUser, Path(id): Pa
 #[derive(Deserialize)]
 pub struct NewComment {
     body: String,
+    /// The moment of a video it is about.
+    #[serde(default)]
+    at_ms: Option<i64>,
 }
 
 /// `POST /files/{id}/comments`
@@ -505,7 +508,10 @@ pub async fn add_comment(
     if body.chars().count() > MAX_COMMENT {
         return Err(NexusError::invalid(format!("Comments are at most {MAX_COMMENT} characters")).into());
     }
-    let comment = s.db.add_comment(&file.id, &file.root_id, &user.username, &user.owner_key(), body).await?;
+    if req.at_ms.is_some_and(|t| t < 0) {
+        return Err(NexusError::invalid("Give a moment in milliseconds").into());
+    }
+    let comment = s.db.add_comment(&file.id, &file.root_id, &user.username, &user.owner_key(), body, req.at_ms).await?;
     audit(&s, &user, "comment.added", Some(&file.relative_path)).await;
     Ok((StatusCode::CREATED, Json(CommentView { can_delete: true, comment })))
 }

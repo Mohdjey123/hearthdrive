@@ -76,6 +76,8 @@ pub struct AppState {
     pub nearby: crate::nearby::Nearby,
     /// The address for programs (API, WebDAV, S3), when turned on.
     pub programs: crate::programs::Programs,
+    /// Videos being converted, for playback and as small copies.
+    pub video: crate::video::VideoControl,
 }
 
 impl AppState {
@@ -126,6 +128,7 @@ impl AppState {
             peer_health: Default::default(),
             nearby: Default::default(),
             programs: Default::default(),
+            video: Default::default(),
         }
     }
 

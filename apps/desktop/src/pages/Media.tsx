@@ -8,7 +8,8 @@ import { useResource } from '../hooks/useResource'
 import { navigate, type Route } from '../hooks/useRoute'
 import { formatRelative } from '../lib/format'
 import { toastError } from '../components/Toasts'
-import { EmptyState, ErrorNote, IconButton, Modal, PageHeader, Spinner, cx } from '../components/ui'
+import { VideoPlayer } from '../components/VideoPlayer'
+import { EmptyState, IconButton, Modal, PageHeader, Spinner, cx } from '../components/ui'
 
 type Tab = 'continue' | 'films' | 'series' | 'music' | 'home'
 const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
@@ -18,9 +19,6 @@ const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'music', label: 'Music', icon: Music },
   { id: 'home', label: 'Home videos', icon: Home },
 ]
-
-/** Containers browsers play themselves; the rest are converted (with ffmpeg). */
-const PLAYABLE = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus'])
 
 function duration(ms: number | null | undefined) {
   if (!ms) return ''
@@ -49,74 +47,33 @@ function Progress({ p }: { p: Playback | null | undefined }) {
 /** Plays a video, continuing where this person stopped on any device. */
 function Player({ prefix, item, onClose }: { prefix: string; item: (FileEntry & { media: MediaInfo }) | null; onClose: () => void }) {
   const lib = libraryApi(prefix)
-  const ref = useRef<HTMLVideoElement>(null)
-  const [src, setSrc] = useState<string | null>(null)
-  const [error, setError] = useState('')
-  const [converted, setConverted] = useState(false)
-  const [resumeAt, setResumeAt] = useState(0)
-  const ext = (item?.extension ?? '').toLowerCase()
-
+  const [resumeAt, setResumeAt] = useState<number | null>(null)
   useEffect(() => {
-    setSrc(null)
-    setError('')
+    setResumeAt(null)
     if (!item) return
     let live = true
-    ;(async () => {
-      const [caps, saved] = await Promise.all([lib.capabilities().catch(() => null), lib.playback(item.id).catch(() => null)])
-      const resume = saved && saved.position_ms > 10000 && (!saved.duration_ms || saved.position_ms < saved.duration_ms * 0.95) ? saved.position_ms / 1000 : 0
-      if (!live) return
-      setResumeAt(resume)
-      if (PLAYABLE.has(ext) || !caps?.transcode) {
-        if (!PLAYABLE.has(ext)) setError('This browser may not play this format. Install ffmpeg on the computer that holds it, and HearthDrive converts it while it plays.')
-        setConverted(false)
-        setSrc(await contentUrl(item.id, false, prefix))
-      } else {
-        const { url } = await lib.streamLink(item.id)
-        setConverted(true)
-        // Converted streams cannot seek: start where the viewer stopped.
-        setSrc(lib.url(`${url}${resume ? `&start=${resume}` : ''}`))
-      }
-    })().catch((e) => live && setError(e instanceof Error ? e.message : String(e)))
-    return () => {
-      live = false
-    }
+    lib.playback(item.id).catch(() => null).then((saved) => {
+      const go = saved && saved.position_ms > 10000 && (!saved.duration_ms || saved.position_ms < saved.duration_ms * 0.95)
+      if (live) setResumeAt(go ? saved.position_ms / 1000 : 0)
+    })
+    return () => { live = false }
   }, [item?.id, prefix])
-
-  // Remember the place every few seconds and when leaving.
-  useEffect(() => {
-    if (!item || !src) return
-    const save = () => {
-      const v = ref.current
-      if (!v || !Number.isFinite(v.currentTime)) return
-      const position = (converted ? resumeAt : 0) + v.currentTime
-      const total = item.media.duration_ms ?? (Number.isFinite(v.duration) ? v.duration * 1000 : undefined)
-      void lib.savePlayback(item.id, { position_ms: Math.round(position * 1000), duration_ms: total ? Math.round(total) : undefined, device: thisDevice() }).catch(() => {})
-    }
-    const t = setInterval(save, 10000)
-    return () => {
-      clearInterval(t)
-      save()
-    }
-  }, [item?.id, src])
 
   return (
     <Modal open={!!item} onClose={onClose} wide title={item ? titleOf(item) : ''}>
-      {error && <div className="mb-2"><ErrorNote>{error}</ErrorNote></div>}
-      {!src ? (
+      {!item || resumeAt === null ? (
         <div className="flex min-h-[30vh] items-center justify-center"><Spinner /></div>
       ) : (
-        <video
-          ref={ref}
-          src={src}
-          controls
-          autoPlay
-          className="max-h-[70vh] w-full rounded bg-black"
-          onLoadedMetadata={(e) => {
-            if (!converted && resumeAt) e.currentTarget.currentTime = resumeAt
-          }}
+        <VideoPlayer
+          file={item}
+          prefix={prefix}
+          startAt={resumeAt}
+          className="max-h-[70vh]"
+          onPlace={(position_ms, total) =>
+            void lib.savePlayback(item.id, { position_ms, duration_ms: item.media.duration_ms ?? total, device: thisDevice() }).catch(() => {})}
         />
       )}
-      {resumeAt > 0 && <p className="mt-2 text-[12px] text-subtle">Continuing at {duration(resumeAt * 1000)}{converted ? ' (converted while it plays)' : ''}.</p>}
+      {!!resumeAt && <p className="mt-2 text-[12px] text-subtle">Continuing at {duration(resumeAt * 1000)}.</p>}
     </Modal>
   )
 }
