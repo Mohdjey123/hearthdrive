@@ -3,57 +3,59 @@
 @import "@fontsource/cascadia-mono/400.css";
 @import "@fontsource/cascadia-mono/600.css";
 
-/* HearthDrive brand tokens (brand book v1.0). Dark (Night) is the default;
-   light (Paper) is opt-in via data-theme. On Night the accent is the lighter
-   ember, so it keeps its contrast; Ember itself is never placed on Night. */
+/* HearthDrive colours: #020202, #0D2818, #04471C, #058C42 and #16DB65, and
+   steps between them. Dark is the default; light is opt-in via data-theme.
+   Bright green only stands on dark; on light the accent is a deeper green
+   that small text can be read in. Every text colour has a contrast of at
+   least 4.5 on every surface. */
 :root,
 [data-theme="dark"] {
-  --nx-bg: #14100e;            /* night */
-  --nx-panel: #1a1512;
-  --nx-elevated: #201a16;      /* night raised */
-  --nx-hover: #2a221d;
-  --nx-line: #2c241f;
-  --nx-line-strong: #352c26;   /* night line */
-  --nx-fg: #f4eee6;            /* night text */
-  --nx-muted: #b3a597;         /* night muted */
-  --nx-subtle: #8c7f73;
-  --nx-accent: #f08a5d;        /* ember on night */
-  --nx-accent-strong: #f5a47f;
-  --nx-accent-soft: rgb(240 138 93 / 0.14);
-  --nx-accent-fg: #14100e;
-  --nx-success: #7ccbb0;       /* pine on night */
-  --nx-success-soft: rgb(124 203 176 / 0.14);
-  --nx-focus: #e4622e;         /* ember bright */
-  --nx-danger: #f0727f;
-  --nx-danger-soft: rgb(240 114 127 / 0.12);
-  --nx-warn: #e0b04f;
-  --nx-warn-soft: rgb(224 176 79 / 0.12);
-  --nx-info: #8fb4d6;
+  --nx-bg: #020202;
+  --nx-panel: #07130c;
+  --nx-elevated: #0d2818;
+  --nx-hover: #103220;
+  --nx-line: #12301f;
+  --nx-line-strong: #04471c;
+  --nx-fg: #eaf6ee;
+  --nx-muted: #a5bfaf;
+  --nx-subtle: #7f9c8b;
+  --nx-accent: #16db65;
+  --nx-accent-strong: #5aeb94;
+  --nx-accent-soft: rgb(22 219 101 / 0.14);
+  --nx-accent-fg: #020202;
+  --nx-success: #16db65;
+  --nx-success-soft: rgb(22 219 101 / 0.14);
+  --nx-focus: #16db65;
+  --nx-danger: #ff7a7a;
+  --nx-danger-soft: rgb(255 122 122 / 0.12);
+  --nx-warn: #e8c25a;
+  --nx-warn-soft: rgb(232 194 90 / 0.12);
+  --nx-info: #7cc4d8;
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --nx-bg: #fbf7f0;            /* paper */
-  --nx-panel: #fffdf9;
-  --nx-elevated: #f3ece2;      /* sand */
-  --nx-hover: #ece3d7;
-  --nx-line: #e2d8cb;          /* line */
-  --nx-line-strong: #d2c5b5;
-  --nx-fg: #1c1714;            /* ink */
-  --nx-muted: #4f443c;
-  --nx-subtle: #736558;        /* stone */
-  --nx-accent: #b4431b;        /* ember */
-  --nx-accent-strong: #8e3411; /* ember deep */
-  --nx-accent-soft: rgb(180 67 27 / 0.1);
+  --nx-bg: #f5faf7;
+  --nx-panel: #ffffff;
+  --nx-elevated: #e6f2ea;
+  --nx-hover: #d8eadf;
+  --nx-line: #cbdfd2;
+  --nx-line-strong: #a9c9b5;
+  --nx-fg: #020202;
+  --nx-muted: #2f4a3a;
+  --nx-subtle: #4d6858;
+  --nx-accent: #047537;
+  --nx-accent-strong: #04471c;
+  --nx-accent-soft: rgb(5 140 66 / 0.12);
   --nx-accent-fg: #ffffff;
-  --nx-success: #1e5a49;       /* pine */
-  --nx-success-soft: rgb(30 90 73 / 0.1);
-  --nx-focus: #e4622e;         /* ember bright */
-  --nx-danger: #a3263a;
-  --nx-danger-soft: rgb(163 38 58 / 0.08);
-  --nx-warn: #8a5a00;
-  --nx-warn-soft: rgb(138 90 0 / 0.1);
-  --nx-info: #2f5f8a;
+  --nx-success: #047537;
+  --nx-success-soft: rgb(5 140 66 / 0.12);
+  --nx-focus: #058c42;
+  --nx-danger: #b3261e;
+  --nx-danger-soft: rgb(179 38 30 / 0.08);
+  --nx-warn: #7a5200;
+  --nx-warn-soft: rgb(122 82 0 / 0.1);
+  --nx-info: #1f6178;
   color-scheme: light;
 }
 
@@ -110,7 +112,7 @@ body {
   scrollbar-color: var(--nx-line-strong) transparent;
 }
 
-/* The brand focus ring: 3 px Ember bright at 2 px offset. */
+/* The brand focus ring: 3 px at 2 px offset. */
 :focus-visible {
   outline: 3px solid var(--nx-focus);
   outline-offset: 2px;
