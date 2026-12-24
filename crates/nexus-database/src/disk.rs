@@ -117,6 +117,10 @@ impl SeenRows {
         self.0[row / 64] |= 1 << (row % 64);
     }
 
+    pub fn count(&self) -> u64 {
+        self.0.iter().map(|bits| u64::from(bits.count_ones())).sum()
+    }
+
     pub fn has(&self, row: i64) -> bool {
         usize::try_from(row).is_ok_and(|row| self.0.get(row / 64).is_some_and(|bits| bits & (1 << (row % 64)) != 0))
     }

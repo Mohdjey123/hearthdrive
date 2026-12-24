@@ -230,6 +230,22 @@ pub async fn run_with(
     start_virtual_drive(&state, &app, &local_token);
     tokio::task::spawn_blocking(nexus_api::refresh_autostart);
 
+    // After an update: names of files known from before, for searching.
+    let names_db = db.clone();
+    tokio::spawn(async move {
+        loop {
+            let pause = match names_db.fill_names().await {
+                Ok(true) => std::time::Duration::from_millis(20),
+                Ok(false) => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "adding names to the search index will be tried again");
+                    std::time::Duration::from_secs(30)
+                }
+            };
+            tokio::time::sleep(pause).await;
+        }
+    });
+
     // Keep the database's write-ahead log from growing without bound.
     let checkpoint_db = db.clone();
     tokio::spawn(async move {

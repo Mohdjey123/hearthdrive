@@ -183,6 +183,7 @@ impl Indexer {
         }
 
         summary.removed = self.db.remove_unseen(&root.id, Scope::Root, started, &seen).await?;
+        let _ = self.db.count_root(&root.id).await;
         state.status = "idle".into();
         state.files_seen = summary.files as i64;
         state.bytes_seen = summary.bytes as i64;

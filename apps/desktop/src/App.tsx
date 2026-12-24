@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { useRoute } from './hooks/useRoute'
 import { SessionProvider, useSession } from './stores/session'
@@ -9,29 +9,11 @@ import { Toasts } from './components/Toasts'
 import { Button, Spinner } from './components/ui'
 import { Overview } from './pages/Overview'
 import { Files } from './pages/Files'
-import { Duplicates } from './pages/Duplicates'
-import { Automation } from './pages/Automation'
-import { Plugins } from './pages/Plugins'
-import { Photos } from './pages/Photos'
-import { Media } from './pages/Media'
-import { Documents } from './pages/Documents'
-import { Storage } from './pages/Storage'
-import { Devices } from './pages/Devices'
-import { Transfers } from './pages/Transfers'
-import { Sync } from './pages/Sync'
-import { Backup } from './pages/Backup'
-import { Backups } from './pages/Backups'
-import { Copies } from './pages/Copies'
-import { Health } from './pages/Health'
-import { Shares } from './pages/Shares'
+import { Duplicates, Automation, Plugins, Photos, Media, Documents, Storage, Devices, Transfers, Sync, Backup, Backups, Copies, Health, Shares, Settings, Terminal, Setup, Login, loadPagesWhenIdle } from './pages/lazy'
 import { ShareInbox } from './components/ShareInbox'
 import { ScanInbox } from './components/ScanInbox'
 import { UpdateBanner } from './components/Updates'
 import { TitleBar, hasTitleBar } from './components/TitleBar'
-import { Settings } from './pages/Settings'
-import { Terminal } from './pages/Terminal'
-import { Setup } from './pages/Setup'
-import { Login } from './pages/Login'
 
 /** Opens the page a home-screen shortcut points at (Android app). */
 function useLaunchRoute() {
@@ -51,6 +33,7 @@ function useLaunchRoute() {
 function Shell() {
   const route = useRoute()
   useLaunchRoute()
+  useEffect(loadPagesWhenIdle, [])
   // A phone holds no storage of its own: it opens on the files of the
   // computers it is paired with.
   const page = pageAvailable(route.page) ? route.page : isMobile() ? 'files' : 'overview'
@@ -59,6 +42,7 @@ function Shell() {
       <Sidebar current={page} />
       <main className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4 md:p-6">
         <UpdateBanner />
+        <Suspense fallback={<div className="flex h-40 items-center justify-center"><Spinner /></div>}>
         {page === 'overview' && <Overview />}
         {page === 'files' && <Files route={route} />}
         {page === 'duplicates' && <Duplicates route={route} />}
@@ -78,6 +62,7 @@ function Shell() {
         {page === 'transfers' && <Transfers />}
         {page === 'settings' && <Settings />}
         {page === 'terminal' && <Terminal route={route} />}
+        </Suspense>
       </main>
       <BottomNav current={page} />
       {isMobile() && <ShareInbox />}
@@ -106,9 +91,9 @@ function Root() {
         </div>
       )
     case 'setup':
-      return <Setup defaultName={phase.nodeName} />
+      return <Suspense><Setup defaultName={phase.nodeName} /></Suspense>
     case 'login':
-      return <Login nodeName={phase.nodeName} />
+      return <Suspense><Login nodeName={phase.nodeName} /></Suspense>
     case 'ready':
       return <Shell />
   }

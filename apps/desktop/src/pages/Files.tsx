@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown, ArrowUp, ChevronRight, CopyPlus, Download, ExternalLink, Eye, FileArchive, FolderInput, FolderPlus, Globe, HardDrive, History, Info,
   Gauge, Inbox, LayoutGrid, Link2, List, Lock, Monitor, Pencil, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, WifiOff, X,
@@ -64,6 +64,10 @@ function foundIn(f: FileEntry): string {
   return `${found.device_name ? `${found.device_name} · ` : ''}${found.root_name ?? ''}${f.parent_path ? ` / ${f.parent_path}` : ''}`
 }
 const PAGE = 300
+/** How many more come in when the end of the list is near. */
+const MORE = 600
+/** The most one request may ask for. */
+const MOST = 1000
 
 const listingKey = (fapi: FileApi, rootId: string, path: string, sort: Sort, order: string) =>
   `list:${fapi.prefix}:${rootId}:${path.toLowerCase()}:${sort}:${order}`
@@ -76,15 +80,26 @@ function useListing(fapi: FileApi, rootId: string | undefined, path: string, sor
   const seq = useRef(0)
 
   const load = useCallback(
-    async (append = false) => {
+    async (append = false, atLeast = items.length) => {
       if (!rootId) return
       const id = ++seq.current
       setLoading(true)
       try {
         const offset = append ? items.length : 0
-        const res = await fapi.list({ root_id: rootId, path, sort, order, offset, limit: append ? PAGE : Math.max(PAGE, items.length) })
+        const wanted = append ? MORE : Math.max(PAGE, atLeast)
+        const pages = await Promise.all(
+          Array.from({ length: Math.ceil(wanted / MOST) }, (_, i) =>
+            fapi.list({ root_id: rootId, path, sort, order, offset: offset + i * MOST, limit: Math.min(MOST, wanted - i * MOST) }),
+          ),
+        )
         if (id !== seq.current) return
-        setItems((prev) => (append ? [...prev, ...res.items] : res.items))
+        const res = { items: pages.flatMap((p) => p.items), total: pages[0].total }
+        setItems((prev) => {
+          // A file added or renamed meanwhile moves others to the next page: each only once.
+          const seen = new Set(append ? prev.map((f) => f.id) : [])
+          const fresh = res.items.filter((f) => !seen.has(f.id) && seen.add(f.id))
+          return append ? [...prev, ...fresh] : fresh
+        })
         setTotal(res.total)
         setError(null)
         if (!append) remember(listingKey(fapi, rootId, path, sort, order), { items: res.items.slice(0, PAGE), total: res.total })
@@ -108,7 +123,7 @@ function useListing(fapi: FileApi, rootId: string | undefined, path: string, sor
   const loadRef = useRef(load)
   loadRef.current = load
   useEffect(() => {
-    void loadRef.current(false)
+    void loadRef.current(false, 0)
   }, [fapi, rootId, path, sort, order])
 
   // Live refresh when something changes inside this folder.
@@ -142,6 +157,85 @@ function useListing(fapi: FileApi, rootId: string | undefined, path: string, sor
 
   return { items, total, loading, error, reload: () => load(false), loadMore: () => load(true) }
 }
+
+/** Rows of a long list in one go; those far from the screen are left out. */
+const GROUP = 100
+
+function RowGroup({ count, shown, children }: { count: number; shown: boolean; children: () => ReactNode }) {
+  const ref = useRef<HTMLTableSectionElement>(null)
+  const [near, setNear] = useState(shown)
+  const rowHeight = useRef(isTouch() ? 44 : 36)
+  const size = useRef(count)
+  size.current = count
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        const now = entries[entries.length - 1].isIntersecting
+        if (!now && el.rows.length > 1) rowHeight.current = el.offsetHeight / size.current
+        setNear(now)
+      },
+      { root: el.closest('[data-scroller]'), rootMargin: '1000px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+  return <tbody ref={ref}>{near ? children() : <tr aria-hidden style={{ height: rowHeight.current * count }}><td /></tr>}</tbody>
+}
+
+/** Loads the next part of a long folder before its end comes into view. */
+function LoadMore({ loaded, total, loading, onLoad }: { loaded: number; total: number; loading: boolean; onLoad: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const tried = useRef(-1)
+  const load = useRef(onLoad)
+  load.current = onLoad
+  useEffect(() => {
+    const el = ref.current
+    if (!el || loading) return
+    const io = new IntersectionObserver(
+      ([e]) => {
+        // Once for each length: if nothing came, the button is there to try again.
+        if (!e.isIntersecting || tried.current === loaded) return
+        tried.current = loaded
+        load.current()
+      },
+      { root: el.closest('[data-scroller]'), rootMargin: '1500px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [loaded, loading])
+  return (
+    <div ref={ref} className="flex justify-center p-4">
+      <Button size="sm" loading={loading} onClick={onLoad}>Load more ({(total - loaded).toLocaleString()} remaining)</Button>
+    </div>
+  )
+}
+
+interface CardActions {
+  click: (e: React.MouseEvent, f: FileEntry) => void
+  open: (f: FileEntry) => void
+  toggle: (f: FileEntry) => void
+}
+
+/** A file in the grid. Drawn again only when it changes itself, not with every other one selected. */
+const Card = memo(function Card({ file: f, prefix, selected, actions }: { file: FileEntry; prefix: string; selected: boolean; actions: { current: CardActions } }) {
+  const touch = isTouch()
+  return (
+    <button
+      onClick={(e) => actions.current.click(e, f)}
+      onDoubleClick={() => !touch && actions.current.open(f)}
+      onContextMenu={(e) => { if (touch) { e.preventDefault(); actions.current.toggle(f) } }}
+      className={cx('rounded-lg border p-2 text-left select-none [contain-intrinsic-size:auto_170px] [content-visibility:auto] focus-visible:-outline-offset-2', selected ? 'border-accent bg-accent-soft' : 'border-transparent hover:bg-hover')}
+    >
+      <Thumb file={f} prefix={prefix} />
+      <div className="mt-2 truncate text-[12.5px]">{f.filename}</div>
+      <div className="truncate text-[11.5px] text-subtle">
+        {(f as Found).device_name ? `${(f as Found).device_name} · ` : ''}{f.is_dir ? 'Folder' : formatBytes(f.size)}
+      </div>
+    </button>
+  )
+})
 
 function Thumb({ file, prefix }: { file: FileEntry; prefix: string }) {
   const isImage = previewKind(file) === 'image' && file.size < 25 * 1024 * 1024 && file.availability === 'online'
@@ -511,18 +605,27 @@ export function Files({ route }: { route: Route }) {
     const t = setTimeout(() => {
       const run = async (): Promise<Found[]> => {
         if (!everywhere) return (await fapi.search(text, filters)).items
+        // Each device's files are shown as soon as it answers: one far away
+        // or asleep does not hold up the rest.
+        const parts: Found[][] = []
+        let failed = 0
         const sources = [
           ...(local ? [{ id: '', name: `This ${thisDevice()}` }] : []),
           ...peers.filter((d) => d.online).map((d) => ({ id: d.id, name: d.name })),
         ]
-        const found = await Promise.allSettled(
-          sources.map(async (src) =>
-            (await fileApi(src.id ? peerPrefix(src.id) : '').search(text, filters)).items.map((i) => ({ ...i, device_id: src.id, device_name: src.name })),
-          ),
+        await Promise.all(
+          sources.map(async (src, at) => {
+            try {
+              const { items } = await fileApi(src.id ? peerPrefix(src.id) : '').search(text, filters)
+              parts[at] = items.map((i) => ({ ...i, device_id: src.id, device_name: src.name }))
+              if (live && items.length) setResults(parts.flat())
+            } catch {
+              failed++
+            }
+          }),
         )
-        const failed = found.filter((r) => r.status === 'rejected').length
-        if (failed) toast(`${failed} device${failed > 1 ? 's' : ''} could not be searched`, 'error')
-        return found.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+        if (failed && live) toast(`${failed} device${failed > 1 ? 's' : ''} could not be searched`, 'error')
+        return parts.flat()
       }
       run()
         .then((items) => live && setResults(items))
@@ -665,6 +768,8 @@ export function Files({ route }: { route: Route }) {
       else n.add(f.id)
       return n
     })
+  const actions = useRef<CardActions>({ click, open, toggle })
+  actions.current = { click, open, toggle }
 
   const upload = (files: FileList | File[] | null) => {
     if (!files || !root) return
@@ -990,6 +1095,7 @@ export function Files({ route }: { route: Route }) {
 
       <div className="relative flex min-h-0 flex-1">
         <div
+          data-scroller
           className={cx('relative min-w-0 flex-1 overflow-auto', dragging && 'bg-accent-soft')}
           onDragOver={(e) => {
             if (!canAdd || results) return
@@ -1057,8 +1163,9 @@ export function Files({ route }: { route: Route }) {
                   <th className={cx('hidden w-24 pr-4 font-medium', narrow ? 'xl:table-cell' : 'lg:table-cell')}><SortHeader label="Type" field="type" sort={sort} order={order} onSort={onSort} /></th>
                 </tr>
               </thead>
-              <tbody>
-                {items.map((f) => {
+              {Array.from({ length: Math.ceil(items.length / GROUP) }, (_, g) => (
+                <RowGroup key={g} count={Math.min(GROUP, items.length - g * GROUP)} shown={g === 0}>
+                  {() => items.slice(g * GROUP, (g + 1) * GROUP).map((f) => {
                   const isSel = selected.has(f.id)
                   return (
                     <tr
@@ -1092,34 +1199,19 @@ export function Files({ route }: { route: Route }) {
                       <td className={cx('hidden truncate pr-4 text-muted', narrow ? 'xl:table-cell' : 'lg:table-cell')}>{fileKind(f)}</td>
                     </tr>
                   )
-                })}
-              </tbody>
+                  })}
+                </RowGroup>
+              ))}
             </table>
           ) : (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2 p-3 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3 md:p-4">
               {items.map((f) => (
-                <button
-                  key={f.id}
-                  onClick={(e) => click(e, f)}
-                  onDoubleClick={() => !touch && open(f)}
-                  onContextMenu={(e) => { if (touch) { e.preventDefault(); toggle(f) } }}
-                  className={cx('rounded-lg border p-2 text-left select-none', selected.has(f.id) ? 'border-accent bg-accent-soft' : 'border-transparent hover:bg-hover')}
-                >
-                  <Thumb file={f} prefix={prefixOf(f)} />
-                  <div className="mt-2 truncate text-[12.5px]">{f.filename}</div>
-                  <div className="truncate text-[11.5px] text-subtle">
-                    {(f as Found).device_name ? `${(f as Found).device_name} · ` : ''}{f.is_dir ? 'Folder' : formatBytes(f.size)}
-                  </div>
-                </button>
+                <Card key={f.id} file={f} prefix={prefixOf(f)} selected={selected.has(f.id)} actions={actions} />
               ))}
             </div>
           )}
           {!results && listing.items.length < listing.total && (
-            <div className="flex justify-center p-4">
-              <Button size="sm" loading={listing.loading} onClick={() => void listing.loadMore()}>
-                Load more ({listing.total - listing.items.length} remaining)
-              </Button>
-            </div>
+            <LoadMore key={`${prefix}:${rootId}:${path}:${sort}:${order}`} loaded={listing.items.length} total={listing.total} loading={listing.loading} onLoad={() => void listing.loadMore()} />
           )}
         </div>
         {showDetails && single && (

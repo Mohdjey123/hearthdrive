@@ -498,11 +498,14 @@ const REQUEST_HEADERS: &[HeaderName] = &[
     header::IF_NONE_MATCH,
     header::IF_MODIFIED_SINCE,
     header::ACCEPT,
+    header::ACCEPT_ENCODING,
 ];
 
 const RESPONSE_HEADERS: &[HeaderName] = &[
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
+    header::CONTENT_ENCODING,
+    header::VARY,
     header::CONTENT_RANGE,
     header::ACCEPT_RANGES,
     header::CONTENT_DISPOSITION,

@@ -72,7 +72,15 @@ pub struct Database {
     /// results are reused for a while (longer the slower the count was).
     stats_cache: StatsCache,
     disks: disk::Disks,
+    /// Whether `file_names` holds every file's name yet.
+    names_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// How much of the database each connection keeps in memory, in KB. SQLite's
+/// own 2 MB is less than one page of results needs once there are a million
+/// files. There are up to eight readers; phones have less memory.
+const READ_CACHE: &str = if cfg!(target_os = "android") { "-4000" } else { "-8000" };
+const WRITE_CACHE: &str = if cfg!(target_os = "android") { "-8000" } else { "-32000" };
 
 /// The log is worth shrinking from here on, and looked at more often.
 const LARGE_LOG: u64 = 256 * 1024 * 1024;
@@ -99,10 +107,10 @@ impl Database {
         // log, which can be gigabytes. The pool gives up after 30 seconds, so
         // this one is opened without it, and kept until the pool has its own.
         let first = options.clone().connect().await?;
-        let writer = SqlitePoolOptions::new().max_connections(1).connect_with(options.clone()).await?;
+        let writer = SqlitePoolOptions::new().max_connections(1).connect_with(options.clone().pragma("cache_size", WRITE_CACHE)).await?;
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
-            .connect_with(options)
+            .connect_with(options.pragma("cache_size", READ_CACHE))
             .await?;
         drop(first);
         Self::init(pool, writer).await
@@ -122,7 +130,14 @@ impl Database {
 
     async fn init(pool: SqlitePool, writer: SqlitePool) -> Result<Self> {
         MIGRATOR.run(&pool).await?;
-        Ok(Self { pool, writer, stats_cache: Default::default(), disks: Default::default() })
+        let filled: bool = sqlx::query_scalar("SELECT at >= until FROM file_names_fill").fetch_one(&pool).await?;
+        Ok(Self {
+            pool,
+            writer,
+            stats_cache: Default::default(),
+            disks: Default::default(),
+            names_ready: std::sync::Arc::new(filled.into()),
+        })
     }
 
     pub fn pool(&self) -> &SqlitePool {

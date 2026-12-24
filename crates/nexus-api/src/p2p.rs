@@ -11,7 +11,7 @@ use crate::state::SharedState;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, header};
+use axum::http::{Extensions, HeaderMap, Request, StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
@@ -21,6 +21,9 @@ use nexus_network::{Connection, key_string};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use tower::ServiceExt;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
 
 /// The authenticated key (base64url) of the node a request arrived from.
 #[derive(Debug, Clone)]
@@ -87,9 +90,24 @@ async fn handle(app: Router, remote: String, req: Request<Incoming>) -> Response
     }
 }
 
+/// Lists (folders, search results, photos) travel compressed, for who asks:
+/// they shrink to about a tenth, which a phone on mobile data notices. Files
+/// go as they are: their parts are asked for by position, and most are
+/// compressed already.
+fn worth_compressing() -> impl Predicate {
+    let list = |status: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions| {
+        status == StatusCode::OK
+            && headers.get(header::CONTENT_TYPE).is_some_and(|t| t == "application/json")
+            && !headers.contains_key(header::ACCEPT_RANGES)
+            && !headers.contains_key(header::CONTENT_DISPOSITION)
+    };
+    SizeAbove::new(1024).and(list)
+}
+
 /// Accepts incoming connections while remote access is on and serves each
 /// stream with `app`.
 pub fn spawn_server(state: SharedState, app: Router) {
+    let app = app.layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(worth_compressing()));
     tokio::spawn(async move {
         while let Some(incoming) = state.net.p2p.accept().await {
             if !state.net.remote_enabled() {

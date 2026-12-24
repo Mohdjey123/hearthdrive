@@ -1,6 +1,7 @@
 use crate::{Database, SeenRows, Walk, like_escape};
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use nexus_common::types::{FileEntry, NewEntry};
 use nexus_common::{NexusError, Result};
 use serde::Serialize;
@@ -8,14 +9,27 @@ use serde::Serialize;
 pub(crate) const FILE_COLUMNS: &str = "id, root_id, relative_path, parent_path, filename, is_dir, \
      extension, mime_type, size, created_at, modified_at, content_hash, indexed_at, availability";
 
+/// Rows written by one statement. One by one, each would also be a write of
+/// its own to the index of names.
+const TOGETHER: usize = 200;
+
+/// A search by name that matches more files than this goes through all names
+/// in order instead, and has its results long before the end.
+const FEW: usize = 2000;
+
+/// From this many files on, totals are counted in the background.
+const MANY: i64 = 100_000;
+/// Totals older than this (nobody looked for a while) are counted first.
+const OLD_TOTALS: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Insert-or-update keyed on (root_id, relative_path) so a file keeps its id
 /// across rescans. The content hash is kept only while size and mtime match.
 /// `indexed_at` never moves backwards, which lets concurrent scans and watcher
 /// updates use it as a "seen since" marker.
-const UPSERT: &str = "INSERT INTO files (id, root_id, relative_path, parent_path, filename, is_dir, \
-        extension, mime_type, size, created_at, modified_at, indexed_at, availability) \
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online') \
-     ON CONFLICT (root_id, relative_path) DO UPDATE SET \
+const INSERT: &str = "INSERT INTO files (id, root_id, relative_path, parent_path, filename, is_dir, \
+        extension, mime_type, size, created_at, modified_at, indexed_at, availability) VALUES ";
+const ROW: &str = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online')";
+const OR_UPDATE: &str = " ON CONFLICT (root_id, relative_path) DO UPDATE SET \
         relative_path = excluded.relative_path, \
         parent_path = excluded.parent_path, \
         filename = excluded.filename, \
@@ -180,6 +194,19 @@ pub fn path_pattern(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// A name typed in a search box as a query for `file_names`: every three
+/// letters in a row must appear. `None` for less than three. This finds a few
+/// too many (the parts may be apart), never too few.
+fn name_query(text: &str) -> Option<String> {
+    let letters: Vec<char> = text.chars().collect();
+    if letters.len() < 3 || letters.contains(&'\0') {
+        return None;
+    }
+    let parts: Vec<String> =
+        letters.windows(3).map(|w| format!("\"{}\"", w.iter().collect::<String>().replace('"', "\"\""))).collect();
+    Some(parts.join(" AND "))
+}
+
 /// Words typed in a search box as an FTS5 query: every word must appear,
 /// each as a prefix. Quotes keep FTS syntax characters harmless.
 pub fn fts_query(text: &str) -> String {
@@ -248,22 +275,26 @@ impl Database {
             return Ok(());
         }
         let mut tx = self.begin_write().await?;
-        for e in entries {
-            sqlx::query(UPSERT)
-                .bind(nexus_common::new_id())
-                .bind(root_id)
-                .bind(&e.relative_path)
-                .bind(&e.parent_path)
-                .bind(&e.filename)
-                .bind(e.is_dir)
-                .bind(&e.extension)
-                .bind(&e.mime_type)
-                .bind(e.size)
-                .bind(e.created_at)
-                .bind(e.modified_at)
-                .bind(indexed_at)
-                .execute(&mut *tx)
-                .await?;
+        for part in entries.chunks(TOGETHER) {
+            let sql = format!("{INSERT}{}{OR_UPDATE}", vec![ROW; part.len()].join(", "));
+            // Only the usual lengths are worth remembering.
+            let mut q = sqlx::query(AssertSqlSafe(sql)).persistent(matches!(part.len(), 1 | TOGETHER));
+            for e in part {
+                q = q
+                    .bind(nexus_common::new_id())
+                    .bind(root_id)
+                    .bind(&e.relative_path)
+                    .bind(&e.parent_path)
+                    .bind(&e.filename)
+                    .bind(e.is_dir)
+                    .bind(&e.extension)
+                    .bind(&e.mime_type)
+                    .bind(e.size)
+                    .bind(e.created_at)
+                    .bind(e.modified_at)
+                    .bind(indexed_at);
+            }
+            q.execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -331,8 +362,23 @@ impl Database {
         let now = nexus_common::time::now_ms().saturating_add(24 * 60 * 60 * 1000);
         let mut removed = 0;
         let mut after = 0i64;
+        // Reading all rows in order is fastest for a location that holds most
+        // of them, not for a small one next to a big one.
+        let last_row: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM files").fetch_one(&self.pool).await?;
+        let small = seen.count().saturating_mul(8) < last_row as u64;
         loop {
             let (more, rows): (bool, Vec<(i64, String)>) = match scope {
+                Scope::Root if small => {
+                    let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(format!(
+                        "SELECT rowid FROM files INDEXED BY idx_files_folder WHERE root_id = ? AND {OLD}"
+                    )))
+                    .bind(root_id)
+                    .bind(started)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?;
+                    (false, rows.into_iter().map(|r| (r.0, String::new())).collect())
+                }
                 Scope::Root => {
                     let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(format!(
                         "SELECT rowid FROM files NOT INDEXED WHERE rowid > ? AND root_id = ? AND {OLD} ORDER BY rowid LIMIT {PAGE}"
@@ -462,10 +508,22 @@ impl Database {
         limit: i64,
     ) -> Result<(Vec<FileEntry>, i64)> {
         let direction = if descending { "DESC" } else { "ASC" };
+        // First which rows, then what is in them: a page far down a folder of
+        // thousands would read everything before it otherwise. The `+` keeps
+        // the few rows found from being looked up in the order of an index.
+        // The name is not said twice: SQLite would sort the folder again for it.
+        let then = if sort == SortField::Name { "" } else { ", filename COLLATE NOCASE ASC" };
+        let order = format!("is_dir DESC, {} {direction}{then}", sort.sql());
+        let within = "SELECT rowid FROM files INDEXED BY idx_files_folder WHERE root_id = ? AND parent_path = ?";
+        let page = match sort {
+            // The index is in this order, or holds what to sort by.
+            SortField::Name | SortField::Modified | SortField::Size => within.to_string(),
+            // Reads every file of the folder: as they lie in the database,
+            // not back and forth in the order of their names.
+            _ => format!("SELECT rowid FROM files NOT INDEXED WHERE rowid IN ({within})"),
+        };
         let sql = format!(
-            "SELECT {FILE_COLUMNS} FROM files WHERE root_id = ? AND parent_path = ? \
-             ORDER BY is_dir DESC, {} {direction}, filename COLLATE NOCASE ASC LIMIT ? OFFSET ?",
-            sort.sql()
+            "SELECT {FILE_COLUMNS} FROM files WHERE rowid IN ({page} ORDER BY {order} LIMIT ? OFFSET ?) ORDER BY +{order}"
         );
         let items = sqlx::query_as::<_, FileEntry>(AssertSqlSafe(sql))
             .bind(root_id)
@@ -534,12 +592,66 @@ impl Database {
         .await?)
     }
 
+    /// Adds names of files that were in the index before `file_names` was, a
+    /// few at a time. Returns whether there are more.
+    pub async fn fill_names(&self) -> Result<bool> {
+        if self.names_ready.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut tx = self.begin_write().await?;
+        let (at, until): (i64, i64) = sqlx::query_as("SELECT at, until FROM file_names_fill").fetch_one(&mut *tx).await?;
+        let to: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM files WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT 2000)",
+        )
+        .bind(at)
+        .bind(until)
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(to) = to {
+            // One renamed meanwhile, or in a row that became free, is there already.
+            sqlx::query(
+                "INSERT INTO file_names (rowid, filename) SELECT f.rowid, f.filename FROM files f \
+                 WHERE f.rowid > ? AND f.rowid <= ? AND NOT EXISTS (SELECT 1 FROM file_names_docsize d WHERE d.id = f.rowid)",
+            )
+            .bind(at)
+            .bind(to)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE file_names_fill SET at = ?").bind(to.unwrap_or(until)).execute(&mut *tx).await?;
+        tx.commit().await?;
+        if to.is_none() {
+            self.names_ready.store(true, Ordering::Release);
+        }
+        Ok(to.is_some())
+    }
+
+    /// The rows whose name may hold `text`, if that is quick to tell and
+    /// there are only a few.
+    async fn rows_named(&self, text: &str) -> Result<Option<Vec<i64>>> {
+        let Some(query) = name_query(text).filter(|_| self.names_ready.load(Ordering::Acquire)) else { return Ok(None) };
+        let rows: Vec<i64> = sqlx::query_scalar("SELECT rowid FROM file_names WHERE file_names MATCH ? LIMIT ?")
+            .bind(query)
+            .bind(FEW as i64 + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok((rows.len() <= FEW).then_some(rows))
+    }
+
     /// Case-insensitive filename search with filters. Returns up to `limit` items.
     /// Text with a `/` or `\` is a path instead (see [`path_pattern`]).
     pub async fn search(&self, f: &SearchFilter, offset: i64, limit: i64) -> Result<Vec<FileEntry>> {
-        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files WHERE 1 = 1"));
         let text = f.query.trim();
         let path = path_pattern(text);
+        let by_name = path.is_none() && !text.is_empty();
+        let named = if by_name { self.rows_named(text).await? } else { None };
+        // Said outright: SQLite has no numbers on these tables to choose by.
+        let using = match &named {
+            Some(_) => "NOT INDEXED",
+            None if by_name => "INDEXED BY idx_files_name",
+            None => "",
+        };
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {FILE_COLUMNS} FROM files {using} WHERE 1 = 1"));
         if let Some(pattern) = &path {
             // Inside a storage location, or starting with its name.
             q.push(" AND (relative_path LIKE ").push_bind(pattern.clone()).push(" ESCAPE '\\'");
@@ -547,14 +659,29 @@ impl Database {
                 .push_bind(pattern.clone())
                 .push(" ESCAPE '\\')");
         } else if !text.is_empty() {
-            q.push(" AND (filename LIKE ").push_bind(format!("%{}%", like_escape(text))).push(" ESCAPE '\\'");
+            let like = format!("%{}%", like_escape(text));
+            match &named {
+                Some(rows) => {
+                    q.push(" AND rowid IN (SELECT f.rowid FROM json_each(")
+                        .push_bind(serde_json::to_string(rows).map_err(NexusError::internal)?)
+                        .push(") j CROSS JOIN files f ON f.rowid = j.value WHERE f.filename LIKE ")
+                        .push_bind(like.clone())
+                        .push(" ESCAPE '\\'");
+                }
+                None => {
+                    q.push(" AND (filename LIKE ").push_bind(like.clone()).push(" ESCAPE '\\'");
+                }
+            }
             if f.content {
-                q.push(" OR id IN (SELECT file_id FROM doc_text WHERE doc_text MATCH ")
+                q.push(if named.is_some() { " UNION ALL " } else { " OR rowid IN (" });
+                q.push("SELECT rowid FROM files WHERE id IN (SELECT file_id FROM doc_text WHERE doc_text MATCH ")
                     .push_bind(fts_query(text))
-                    .push(")");
-                q.push(" OR id IN (SELECT file_id FROM file_tags WHERE tag LIKE ")
-                    .push_bind(format!("%{}%", like_escape(text)))
+                    .push(" UNION SELECT file_id FROM file_tags WHERE tag LIKE ")
+                    .push_bind(like)
                     .push(" ESCAPE '\\')");
+                if named.is_none() {
+                    q.push(")");
+                }
             }
             q.push(")");
         }
@@ -616,7 +743,7 @@ impl Database {
         } else if path.is_some() {
             q.push(" ORDER BY relative_path COLLATE NOCASE");
         } else {
-            q.push(" ORDER BY is_dir DESC, filename COLLATE NOCASE");
+            q.push(" ORDER BY is_dir + 0 DESC, filename COLLATE NOCASE");
         }
         q.push(" LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
         Ok(q.build_query_as::<FileEntry>().fetch_all(&self.pool).await?)
@@ -678,10 +805,24 @@ impl Database {
     }
 
     pub async fn root_stats(&self, root_id: &str) -> Result<RootStats> {
-        if let Some((stats, fresh_until)) = self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()).get(root_id)
-            && std::time::Instant::now() < *fresh_until {
-                return Ok(*stats);
-            }
+        let known = self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()).get(root_id).copied();
+        let Some((stats, fresh_until)) = known else { return self.count_root(root_id).await };
+        let now = std::time::Instant::now();
+        if now < fresh_until {
+            return Ok(stats);
+        }
+        if !fresh_until.elapsed().lt(&OLD_TOTALS) || stats.files + stats.dirs < MANY {
+            return self.count_root(root_id).await;
+        }
+        // Counting takes a while: the last totals now, the new ones next time.
+        self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(root_id.to_string(), (stats, now + OLD_TOTALS));
+        let (db, root_id) = (self.clone(), root_id.to_string());
+        tokio::spawn(async move { db.count_root(&root_id).await });
+        Ok(stats)
+    }
+
+    /// Counts a storage location again now, for the next who asks.
+    pub async fn count_root(&self, root_id: &str) -> Result<RootStats> {
         let started = std::time::Instant::now();
         let (files, dirs, bytes): (i64, i64, i64) = sqlx::query_as(
             "SELECT COALESCE(SUM(1 - is_dir), 0), COALESCE(SUM(is_dir), 0), COALESCE(SUM(size), 0) \
@@ -723,6 +864,27 @@ impl Database {
             .bind(expected_modified)
             .execute(&self.writer)
             .await?;
+        Ok(())
+    }
+
+    /// [`set_hash`](Self::set_hash) for several files at once: (id, hash,
+    /// modified when read). Each write makes every reader forget what it had
+    /// in memory, so many small ones slow down the whole app.
+    pub async fn set_hashes(&self, hashes: &[(String, Option<String>, Option<i64>)], at: i64) -> Result<()> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin_write().await?;
+        for (id, hash, expected_modified) in hashes {
+            sqlx::query("UPDATE files SET content_hash = ?, hashed_at = ? WHERE id = ? AND modified_at IS ?")
+                .bind(hash)
+                .bind(at)
+                .bind(id)
+                .bind(expected_modified)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -922,6 +1084,81 @@ mod index_tests {
         // Only the case: the same rows, nothing removed.
         db.move_entry("r", "B", "b", "", "b", None, None, true).await.unwrap();
         assert_eq!(db.get_file(&id).await.unwrap().relative_path, "b/%x");
+    }
+
+    async fn found(db: &Database, query: &str) -> Vec<String> {
+        let f = SearchFilter { query: query.into(), content: true, ..Default::default() };
+        db.search(&f, 0, 5000).await.unwrap().into_iter().map(|f| f.filename).collect()
+    }
+
+    #[tokio::test]
+    async fn the_index_of_names_finds_what_reading_every_name_finds() {
+        let db = database().await;
+        let names = ["Holiday.jpg", "holiday 2.JPG", "HOLI day.jpg", "100% \"sure\".txt", "a_b_c.txt", "aXbXc.txt", "Ünï cödé.md",
+            "日本語の写真.png", "ab", "abc", "it's (1).pdf", "x\\y", "ÉCOLE.txt", "école.txt", "bcabc", "bca abc"];
+        let mut all: Vec<_> = names.iter().map(|n| entry(n, false, 1)).collect();
+        all.push(entry("Holidays", true, 0));
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        for query in ["holiday", "HOLIDAY", "day.jpg", "% \"s", "_b_", "a_b", "Ünï", "本語の", "写真", "ab", "abc", "bcabc", "s (1", "école", "É", "nothing here", "\"", "*", "a* OR b"] {
+            db.names_ready.store(true, Ordering::Release);
+            assert_eq!(db.rows_named(query).await.unwrap().is_some(), query.chars().count() > 2, "{query}");
+            let with = found(&db, query).await;
+            db.names_ready.store(false, Ordering::Release);
+            assert_eq!(with, found(&db, query).await, "{query}");
+        }
+        db.names_ready.store(true, Ordering::Release);
+        assert_eq!(found(&db, "holiday").await, ["Holidays", "holiday 2.JPG", "Holiday.jpg"], "folders first");
+        assert_eq!(found(&db, "a_b").await, ["a_b_c.txt"]);
+    }
+
+    #[tokio::test]
+    async fn the_index_of_names_follows_every_change() {
+        let db = database().await;
+        // More than one statement's worth, one of them twice.
+        let mut all: Vec<_> = (0..450).map(|i| entry(&format!("f/report {i}"), false, 1)).collect();
+        all.push(entry("F/REPORT 7", false, 2));
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        assert_eq!(found(&db, "report").await.len(), 450);
+        assert_eq!(found(&db, "report 7").await[0], "REPORT 7");
+        db.move_entry("r", "f/report 8", "f/letter 8", "f", "letter 8", None, None, false).await.unwrap();
+        db.delete_subtree("r", "f/report 9").await.unwrap();
+        assert_eq!(found(&db, "report").await.len(), 448);
+        assert_eq!(found(&db, "letter").await, ["letter 8"]);
+        let (items, total) = db.list_children("r", "f", SortField::Name, false, 440, 200).await.unwrap();
+        assert_eq!((items.len(), total), (9, 449));
+        assert_eq!(items[8].filename, "report 99");
+        sqlx::query("DELETE FROM storage_roots").execute(&db.pool).await.unwrap();
+        sqlx::query("DELETE FROM files").execute(&db.pool).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_names_docsize").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn names_from_before_the_index_are_added_once() {
+        let db = database().await;
+        let all: Vec<_> = (0..5000).map(|i| entry(&format!("old {i}"), false, 1)).collect();
+        db.upsert_entries("r", &all, 10).await.unwrap();
+        // As after an update: nothing in the index of names yet.
+        sqlx::query("INSERT INTO file_names (file_names) VALUES ('delete-all')").execute(&db.pool).await.unwrap();
+        sqlx::query("UPDATE file_names_fill SET at = 0, until = 5000").execute(&db.pool).await.unwrap();
+        db.names_ready.store(false, Ordering::Release);
+        assert_eq!(found(&db, "old 4999").await, ["old 4999"], "found before it is ready too");
+        db.move_entry("r", "old 4999", "new 4999", "", "new 4999", None, None, false).await.unwrap();
+        db.delete_subtree("r", "old 4998").await.unwrap();
+        db.upsert_entries("r", &[entry("later", false, 1)], 11).await.unwrap();
+        let mut rounds = 0;
+        while db.fill_names().await.unwrap() {
+            rounds += 1;
+        }
+        assert_eq!(rounds, 3);
+        assert!(db.names_ready.load(Ordering::Acquire));
+        assert_eq!(found(&db, "4999").await, ["new 4999"]);
+        assert_eq!(found(&db, "later").await, ["later"]);
+        assert_eq!(found(&db, "4998").await.len(), 0);
+        let (names, files): (i64, i64) =
+            sqlx::query_as("SELECT (SELECT COUNT(*) FROM file_names_docsize), (SELECT COUNT(*) FROM files)").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(names, files);
+        sqlx::query("INSERT INTO file_names (file_names) VALUES ('integrity-check')").execute(&db.pool).await.unwrap();
     }
 
     #[tokio::test]

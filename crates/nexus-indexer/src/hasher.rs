@@ -4,12 +4,14 @@ use nexus_common::time::{now_ms, system_time_ms};
 use nexus_storage::StorageManager;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BATCH: i64 = 64;
 const IDLE_WAIT: Duration = Duration::from_secs(30);
 /// Pause between files so hashing never saturates the disk.
 const PER_FILE_PAUSE: Duration = Duration::from_millis(15);
+/// How long finished hashes may wait to be saved together.
+const SAVE_EVERY: Duration = Duration::from_secs(3);
 
 fn hash_file(path: &Path) -> std::io::Result<String> {
     let file = std::fs::File::open(path)?;
@@ -32,6 +34,8 @@ impl Indexer {
                 }
                 let Ok(batch) = self.db.unhashed_files(&root.id, BATCH).await else { continue };
                 let base = PathBuf::from(&root.absolute_path);
+                let mut done = Vec::new();
+                let mut saved = Instant::now();
                 for item in batch {
                     worked = true;
                     let path = path_of(&base, &item.relative_path);
@@ -61,9 +65,14 @@ impl Indexer {
                         Some(Some(hash)) => hash,
                         None => None,
                     };
-                    let _ = self.db.set_hash(&item.id, hash.as_deref(), expected, now_ms()).await;
+                    done.push((item.id, hash, expected));
+                    if saved.elapsed() > SAVE_EVERY {
+                        let _ = self.db.set_hashes(&std::mem::take(&mut done), now_ms()).await;
+                        saved = Instant::now();
+                    }
                     tokio::time::sleep(PER_FILE_PAUSE).await;
                 }
+                let _ = self.db.set_hashes(&done, now_ms()).await;
             }
             if !worked {
                 tokio::time::sleep(IDLE_WAIT).await;
