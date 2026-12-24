@@ -839,6 +839,20 @@ def run_all(a: Node, b: Node, data_a: Path, data_b: Path, ro: Path, work: Path):
     if not ctx.get('paired'):
         return
 
+    with R.check('devices', 'a paired device reports its time zone, and can be given a place'):
+        peer = lambda: next(d for d in a.call('GET', '/devices') if d['id'] == b.device_id)
+        zone = wait_for(lambda: peer()['time_zone'], 40, 1, 'the time zone')
+        assert '/' in zone or zone == 'UTC', zone
+        a.call('PATCH', f'/devices/{b.device_id}', {'place': {'lat': 48.86, 'lon': 2.35, 'name': ' Paris '}})
+        assert peer()['place'] == {'lat': 48.86, 'lon': 2.35, 'name': 'Paris'}, peer()['place']
+        a.call('PATCH', f'/devices/{b.device_id}', {'clear_place': True})
+        assert peer()['place'] is None
+        live = a.call('GET', '/devices/activity')
+        assert [(d['id'], d['online']) for d in live] == [(b.device_id, True)], live
+    with R.check('devices', 'places that are not on Earth are refused', 'break'):
+        for place in ({'lat': 91, 'lon': 0}, {'lat': 0, 'lon': -181}, {'lat': 0, 'lon': 0, 'name': 'x' * 81}):
+            st, body = a.try_call('PATCH', f'/devices/{b.device_id}', {'place': place})
+            assert st == 400, (place, st, body)
     with R.check('devices', 'browse the other device'):
         v = a.call('POST', '/storage/roots', {'path': str(data_b), 'name': 'Bravo disk'}, token=None) if False else None
         rb = b.call('POST', '/storage/roots', {'path': str(data_b), 'name': 'Bravo disk'})

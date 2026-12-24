@@ -41,7 +41,7 @@ use nexus_storage::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,6 +88,8 @@ pub struct JobInfo {
     /// What the job works on (a sync pair, a backup set, a storage root or a
     /// file), so a page can show the progress next to it.
     pub subject: Option<String>,
+    /// The paired devices it sends to or fetches from.
+    pub devices: Vec<String>,
 }
 
 pub struct Job {
@@ -99,6 +101,8 @@ pub struct Job {
     pub by: String,
     pub created_at: i64,
     bytes_done: AtomicU64,
+    /// Its share of the speed limit so far.
+    had: AtomicU64,
     cancelled: AtomicBool,
     paused: AtomicBool,
     /// Lower goes first.
@@ -165,6 +169,15 @@ impl Job {
     /// or transfer hours are over.
     pub(crate) fn must_stop(&self) -> bool {
         self.is_paused() || !self.shared.in_hours.load(Ordering::Relaxed)
+    }
+
+    /// Remembers which paired devices the job talks to.
+    pub(crate) fn involves(&self, side: &Side) {
+        if let Side::Peer(t) = side
+            && !self.info.lock().unwrap().devices.contains(&t.device_id)
+        {
+            self.update(|i| i.devices.push(t.device_id.clone()));
+        }
     }
 
     /// Counts bytes of a file that was sent, or given up on.
@@ -296,32 +309,103 @@ fn local_minutes() -> u32 {
     now.hour() * 60 + now.minute()
 }
 
-/// One speed limit shared by every job: each chunk waits for its turn.
+/// One speed limit shared by every job. Whoever has had the least goes next,
+/// so a job with large chunks or many connections does not crowd out the
+/// others.
 #[derive(Default)]
 pub struct RateLimit {
     bytes_per_sec: AtomicU64,
-    next_free: Mutex<Option<tokio::time::Instant>>,
+    turns: Mutex<Turns>,
+    changed: tokio::sync::Notify,
 }
+
+#[derive(Default)]
+struct Turns {
+    /// When the next slice may go.
+    next: Option<tokio::time::Instant>,
+    /// How far the job served last had got; one that comes back after a
+    /// pause starts here instead of catching up on what it missed.
+    clock: u64,
+    /// Slices waiting, by how much their job had had before them.
+    waiting: BTreeSet<(u64, u64)>,
+    count: u64,
+}
+
+/// A slice's place in the line; giving up gives it back.
+struct Turn<'a> {
+    limit: &'a RateLimit,
+    key: (u64, u64),
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.limit.turns.lock().unwrap().waiting.remove(&self.key);
+        self.limit.changed.notify_waiters();
+    }
+}
+
+/// What goes at a time under a speed limit.
+const SLICE: usize = 32 * 1024;
+/// Timers wake late; this much of the lost time is made up for.
+const CATCH_UP: Duration = Duration::from_millis(40);
 
 impl RateLimit {
     fn set(&self, bytes_per_sec: u64) {
         self.bytes_per_sec.store(bytes_per_sec, Ordering::Relaxed);
-        *self.next_free.lock().unwrap() = None;
+        self.turns.lock().unwrap().next = None;
+        self.changed.notify_waiters();
     }
 
-    async fn take(&self, n: usize) {
-        let rate = self.bytes_per_sec.load(Ordering::Relaxed);
-        if rate == 0 || n == 0 {
-            return;
+    /// Waits until `n` more bytes may go; `had` counts what this job had.
+    async fn take(&self, had: &AtomicU64, mut n: usize) {
+        while n > 0 && self.bytes_per_sec.load(Ordering::Relaxed) > 0 {
+            let slice = n.min(SLICE);
+            self.slice(had, slice as u64).await;
+            n -= slice;
         }
-        let at = {
-            let mut next = self.next_free.lock().unwrap();
-            let now = tokio::time::Instant::now();
-            let at = next.filter(|t| *t > now).unwrap_or(now);
-            *next = Some(at + Duration::from_secs_f64(n as f64 / rate as f64));
-            at
+    }
+
+    async fn slice(&self, had: &AtomicU64, n: u64) {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap();
+            let start = had.load(Ordering::Relaxed).max(turns.clock);
+            had.store(start + n, Ordering::Relaxed);
+            turns.count += 1;
+            let key = (start, turns.count);
+            turns.waiting.insert(key);
+            Turn { limit: self, key }
         };
-        tokio::time::sleep_until(at).await;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let until = {
+                let mut turns = self.turns.lock().unwrap();
+                let rate = self.bytes_per_sec.load(Ordering::Relaxed);
+                if rate == 0 {
+                    return;
+                }
+                if turns.waiting.first() == Some(&turn.key) {
+                    let now = tokio::time::Instant::now();
+                    let at = turns.next.map_or(now, |t| t.max(now.checked_sub(CATCH_UP).unwrap_or(now)));
+                    if at <= now {
+                        turns.next = Some(at + Duration::from_secs_f64(n as f64 / rate as f64));
+                        turns.clock = turn.key.0;
+                        return;
+                    }
+                    Some(at)
+                } else {
+                    None
+                }
+            };
+            match until {
+                Some(at) => tokio::select! {
+                    () = tokio::time::sleep_until(at) => {}
+                    () = changed => {}
+                },
+                None => changed.await,
+            }
+        }
     }
 }
 
@@ -394,6 +478,7 @@ impl Jobs {
             order: AtomicI64::new(self.next_order.fetch_add(1, Ordering::Relaxed)),
             wants_slot: AtomicBool::new(false),
             holds_slot: AtomicBool::new(false),
+            had: AtomicU64::new(0),
             retry: Mutex::new(None),
             shared: self.shared.clone(),
             gate: Default::default(),
@@ -773,7 +858,7 @@ pub(crate) fn counted(body: Body, progress: Progress) -> Body {
                 return Err(std::io::Error::other("paused"));
             }
             let chunk = chunk.map_err(std::io::Error::other)?;
-            job.shared.limit.take(chunk.len()).await;
+            job.shared.limit.take(&job.had, chunk.len()).await;
             if progress.counts {
                 progress.own.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 job.bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -1326,6 +1411,10 @@ impl Mover<'_> {
         mut up: UploadProgress,
         mut changes: Option<Changes>,
     ) -> Result<Meta> {
+        job.involves(to);
+        if let Source::Item(from, _) = src {
+            job.involves(from);
+        }
         let progress = Progress::new(job);
         let size = req.size;
         let mut tries = 0;
@@ -1869,11 +1958,43 @@ mod tests {
     async fn speed_limit_spaces_chunks() {
         let limit = RateLimit::default();
         limit.set(100 * 1024);
-        let start = tokio::time::Instant::now();
+        let (start, had) = (tokio::time::Instant::now(), AtomicU64::new(0));
         for _ in 0..5 {
-            limit.take(50 * 1024).await;
+            limit.take(&had, 50 * 1024).await;
         }
-        // Five half-second chunks: the fifth starts after two seconds.
-        assert_eq!(start.elapsed().as_millis(), 2000);
+        // 250 KB at 100 KB/s, less the last slice, which nothing waits for.
+        let took = start.elapsed().as_millis();
+        assert!((2200..=2500).contains(&took), "{took}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn speed_limit_is_shared_fairly() {
+        let limit = RateLimit::default();
+        limit.set(1024 * 1024);
+        let (big, small) = (AtomicU64::new(0), AtomicU64::new(0));
+        let (sent_big, sent_small) = (AtomicU64::new(0), AtomicU64::new(0));
+        let run = |had, sent, chunk: usize| {
+            let limit = &limit;
+            async move {
+                loop {
+                    limit.take(had, chunk).await;
+                    AtomicU64::fetch_add(sent, chunk as u64, Ordering::Relaxed);
+                }
+            }
+        };
+        // Four connections with 1 MB chunks against one with 16 KB chunks.
+        let all = async {
+            tokio::join!(
+                run(&big, &sent_big, 1 << 20),
+                run(&big, &sent_big, 1 << 20),
+                run(&big, &sent_big, 1 << 20),
+                run(&big, &sent_big, 1 << 20),
+                run(&small, &sent_small, 16 << 10),
+            )
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(60), all).await;
+        let (big, small) = (sent_big.into_inner() >> 20, sent_small.into_inner() >> 20);
+        assert!((52..=61).contains(&(big + small)), "{big} and {small} MB");
+        assert!(small >= 15, "{big} and {small} MB");
     }
 }

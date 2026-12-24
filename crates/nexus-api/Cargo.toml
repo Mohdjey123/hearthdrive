@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 # Local time, for transfer hours.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The name of the local time zone, for the globe.
+iana-time-zone = "0.1"
 regex = "1"
 nexus-common = { workspace = true }
 nexus-database = { workspace = true }

@@ -30,7 +30,7 @@ SHOTS = OUT / 'shots'
 SHOTS.mkdir(parents=True, exist_ok=True)
 R = Report()
 
-PAGES = ['overview', 'files', 'photos', 'media', 'documents', 'duplicates', 'automation', 'plugins', 'storage', 'health',
+PAGES = ['overview', 'globe', 'files', 'photos', 'media', 'documents', 'duplicates', 'automation', 'plugins', 'storage', 'health',
          'devices', 'sync', 'copies', 'backups', 'backup', 'shares', 'transfers', 'settings', 'terminal']
 VIEWPORTS = {
     'phone-small': (360, 740, True),
@@ -255,6 +255,86 @@ def interactions(p, a: Node, b: Node, root: str):
             page.wait_for_timeout(1500)
             left = there()
             assert len(left) == 38 and set(left) < {f.name for f in small[1:40]}, left
+        def spot(name):
+            return page.get_by_test_id('globe').get_by_role('button', name=re.compile(f'^{name}, '))
+
+        def middle(locator):
+            r = locator.bounding_box()
+            return r['x'] + r['width'] / 2, r['y'] + r['height'] / 2
+
+        with R.check('ui', 'globe: shows this computer and the paired one, connected', 'happy'):
+            page.goto(f'{a.base}/#/globe')
+            page.wait_for_selector('[data-testid=globe][data-ready=true]', timeout=20000)
+            page.wait_for_function("() => [...document.querySelectorAll('[data-testid=globe] button')].filter(b => +b.style.opacity > 0.9).length === 2", timeout=10000)
+            assert spot('Desk').get_attribute('aria-label') == 'Desk, This computer'
+            assert spot('Laptop').get_attribute('aria-label') == 'Laptop, Connected'
+            assert '1 of 1 device connected' in page.inner_text('body')
+            page.wait_for_timeout(1800)
+            page.screenshot(path=str(SHOTS / 'globe.png'))
+            assert not errors, errors
+        with R.check('ui', 'globe: click a device, find its city, and it moves there', 'happy'):
+            spot('Laptop').click()
+            panel = page.get_by_role('region', name='About Laptop')
+            panel.get_by_role('button', name='Change').click()
+            panel.get_by_label('City').fill('nairo')
+            panel.get_by_role('button', name=re.compile('Nairobi')).click()
+            wait_for(lambda: 'Nairobi · chosen here' in panel.inner_text(), 10, 0.2, 'the new place')
+            place = next(d for d in a.call('GET', '/devices') if d['id'] == b.device_id)['place']
+            assert place['name'] == 'Nairobi' and abs(place['lat'] + 1.28) < 0.1, place
+            assert not errors, errors
+        with R.check('ui', 'globe: point at a place, turn it, zoom, and show all again', 'happy'):
+            panel = page.get_by_role('region', name='About Laptop')
+            panel.get_by_role('button', name='Change').click()
+            panel.get_by_role('button', name='Point at it on the globe').click()
+            page.wait_for_timeout(1800)
+            page.mouse.click(600, 400)
+            wait_for(lambda: '°' in (next(d for d in a.call('GET', '/devices') if d['id'] == b.device_id)['place'] or {}).get('name', ''), 10, 0.2, 'the place')
+            page.keyboard.press('Escape')
+            page.wait_for_timeout(2000)
+            x, y = middle(spot('Desk'))
+            page.mouse.move(700, 600)
+            page.mouse.down()
+            page.mouse.move(850, 600, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(500)
+            assert abs(middle(spot('Desk'))[0] - x) > 20, 'dragging does not turn it'
+            assert page.get_by_role('region', name=re.compile('^About ')).count() == 0, 'dragging opened a device'
+            page.get_by_role('button', name='Zoom in').click()
+            page.get_by_role('button', name='Show all devices').click()
+            page.wait_for_timeout(1800)
+            page.screenshot(path=str(SHOTS / 'globe-placed.png'))
+            a.call('PATCH', f'/devices/{b.device_id}', {'clear_place': True})
+            assert not errors, errors
+        with R.check('ui', 'globe: a transfer shows its speed on the connection', 'happy') as c:
+            fixtures.random_file(OUT / 'work' / 'data-a' / 'Film' / 'film.bin', 60_000_000, 11)
+            ra, rb = (n.call('GET', '/storage/roots')[0]['id'] for n in (a, b))
+            film = wait_for(lambda: next((f for f in a.call('GET', f'/files?root_id={ra}&path=Film')['items'] if f['size'] == 60_000_000), None), 30, 0.3, 'the film')
+            a.call('PUT', '/transfers/settings', {**{k: v for k, v in a.call('GET', '/transfers/settings').items() if k != 'can_configure'}, 'limit_kbps': 6000})
+            job = a.call('POST', '/transfers/copy', {'from_device': a.device_id, 'to_device': b.device_id, 'file_id': film['id'], 'root_id': rb, 'path': 'Uploads'})
+            page.wait_for_function("() => /↑|[0-9.]+ [KM]B\\/s/.test(document.querySelector('[data-testid=globe]').innerText)", timeout=15000)
+            page.get_by_role('navigation', name='Devices').get_by_role('button', name=re.compile('Laptop')).click()
+            panel = page.get_by_role('region', name='About Laptop')
+            panel.get_by_text('Moving right now').wait_for(timeout=5000)
+            page.wait_for_timeout(2500)
+            c.detail = re.sub(r'\s+', ' ', panel.inner_text())[:120]
+            assert re.search(r'Sending [1-9][0-9.]* MB/s', c.detail), c.detail
+            page.screenshot(path=str(SHOTS / 'globe-transfer.png'))
+            a.call('POST', f"/transfers/{job['id']}/cancel")
+            a.call('PUT', '/transfers/settings', {**{k: v for k, v in a.call('GET', '/transfers/settings').items() if k != 'can_configure'}, 'limit_kbps': 0})
+            assert not errors, errors
+        with R.check('ui', 'globe: a device that goes away turns grey, and lights up when it is back', 'break') as c:
+            t = time.time()
+            b.kill()
+            page.wait_for_function("() => /Laptop, Offline/.test([...document.querySelectorAll('[data-testid=globe] button')].map(b => b.ariaLabel).join())", timeout=90000)
+            gone = time.time() - t
+            page.wait_for_timeout(1200)
+            page.screenshot(path=str(SHOTS / 'globe-offline.png'))
+            b.start()
+            b.token = b.login('owner', PASSWORD)
+            t = time.time()
+            page.wait_for_function("() => /Laptop, Connected/.test([...document.querySelectorAll('[data-testid=globe] button')].map(b => b.ariaLabel).join())", timeout=90000)
+            c.detail = f'gone after {gone:.0f} s, back after {time.time() - t:.0f} s'
+            assert not errors, errors
         with R.check('ui', 'a page that does not exist falls back to the overview', 'edge'):
             page.goto(f'{a.base}/#/no-such-page?x=<script>')
             page.wait_for_timeout(1200)

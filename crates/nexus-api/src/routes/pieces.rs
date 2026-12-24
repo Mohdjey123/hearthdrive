@@ -310,6 +310,8 @@ impl Mover<'_> {
             (Side::Local, Side::Peer(t)) | (Side::Peer(t), Side::Local) => Some(t),
             _ => None,
         };
+        job.involves(from);
+        job.involves(to);
         let mut bundles = other.is_some();
         let mut pace = Pace::new(other.map_or(Duration::ZERO, |t| self.s.peers.round_trip(t)));
         let mut queue: VecDeque<usize> = (0..files.len()).collect();

@@ -190,7 +190,16 @@ export interface Device {
   unreachable: { reason: string; detail: string; since: number } | null
   /** It can be woken over the network (Wake-on-LAN). */
   can_wake: boolean
+  /** Its time zone ("Europe/London"), once it has reported it. */
+  time_zone?: string | null
+  /** Where a person on this device says it is. */
+  place?: Place | null
 }
+
+export interface Place { lat: number; lon: number; name: string }
+
+/** What a paired device is doing right now. */
+export type DeviceActivity = Pick<Device, 'id' | 'online' | 'latency_ms' | 'route' | 'rx_bps' | 'tx_bps'>
 
 /** What HearthDrive read from inside a photo, video or song. */
 export interface MediaInfo {
@@ -612,6 +621,8 @@ export interface Job {
   finished_at: number | null
   /** What the job works on: a sync pair, backup set, storage root or file id. */
   subject?: string | null
+  /** The paired devices it sends to or fetches from. */
+  devices?: string[]
 }
 
 export interface BackupSchedule {
@@ -1156,7 +1167,8 @@ export const api = {
   rescanRoot: (id: string) => request<void>('POST', `/storage/roots/${id}/scan`),
 
   devices: () => request<Device[]>('GET', '/devices'),
-  updateDevice: (id: string, b: { name?: string; role?: Role; allowed_roots?: string[]; all_roots?: boolean; blocked?: boolean }) =>
+  deviceActivity: () => request<DeviceActivity[]>('GET', '/devices/activity'),
+  updateDevice: (id: string, b: { name?: string; role?: Role; allowed_roots?: string[]; all_roots?: boolean; blocked?: boolean; place?: Place; clear_place?: boolean }) =>
     request<void>('PATCH', `/devices/${id}`, b),
 
   users: () => request<Person[]>('GET', '/users'),

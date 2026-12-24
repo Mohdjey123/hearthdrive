@@ -101,6 +101,29 @@ pub struct Device {
     /// JSON array of the broadcast addresses of its local networks.
     #[serde(skip)]
     pub broadcast: Option<String>,
+    /// Its time zone ("Europe/London"), as it reports it.
+    pub time_zone: Option<String>,
+    /// Where it is, chosen by a person here: JSON of a [`Place`].
+    #[serde(skip)]
+    pub place: Option<String>,
+}
+
+/// A place on the globe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Place {
+    /// As it may be stored; `None` if it is no place on Earth.
+    pub fn cleaned(self) -> Option<Self> {
+        let name = self.name.trim();
+        let on_earth = (-90.0..=90.0).contains(&self.lat) && (-180.0..=180.0).contains(&self.lon);
+        (on_earth && name.len() <= 80 && !name.chars().any(char::is_control)).then(|| Self { name: name.into(), ..self })
+    }
 }
 
 impl Device {

@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
-import {
-  ArrowDown, ArrowUp, Ban, FolderOpen, Laptop, Link2, Monitor, Network, Power, QrCode, TerminalSquare, Zap, RefreshCw, ShieldCheck, Smartphone, Trash2, Wifi,
-} from 'lucide-react'
+import { ArrowDown, ArrowUp, Ban, FolderOpen, Globe, Laptop, Link2, Monitor, Network, Power, QrCode, RefreshCw, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wifi, Zap } from 'lucide-react'
 import { api, isMobile, thisDevice, type Device, type NearbyDevice, type NetworkInfo, type Role, type StorageRoot } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { useRole } from '../stores/session'
@@ -585,6 +583,7 @@ export function Devices() {
         subtitle="Devices that are part of your cloud"
         actions={
           <>
+            <Button icon={<Globe className="size-3.5" />} onClick={() => navigate('globe')}>Globe</Button>
             <Button icon={<Link2 className="size-3.5" />} onClick={() => setJoining(true)}>{isMobile() ? 'Pair with a computer' : 'Join a cloud'}</Button>
             <Button variant="primary" icon={<QrCode className="size-3.5" />} onClick={() => setInviting(true)}>Add device</Button>
           </>

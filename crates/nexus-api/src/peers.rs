@@ -340,6 +340,20 @@ pub struct HelloReply {
     /// What waking the replying node over the network needs.
     #[serde(default)]
     pub wake: Option<crate::power::WakeInfo>,
+    /// Its time zone ("Europe/London"): roughly where it is.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+}
+
+/// This device's own time zone: `NEXUS_TIME_ZONE` (for servers that run on
+/// UTC), or as the system has it.
+pub fn time_zone() -> Option<String> {
+    let set = std::env::var("NEXUS_TIME_ZONE").ok();
+    set.or_else(|| iana_time_zone::get_timezone().ok()).filter(|zone| valid_zone(zone))
+}
+
+fn valid_zone(zone: &str) -> bool {
+    !zone.is_empty() && zone.len() <= 64 && zone.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
 }
 
 pub fn spawn_peer_monitor(state: SharedState) {
@@ -376,6 +390,11 @@ async fn check_peer(state: &SharedState, device: Device) {
                 if device.mac_addresses.as_deref() != Some(macs.as_str()) || device.broadcast.as_deref() != Some(broadcasts.as_str()) {
                     let _ = state.db.set_device_wake(&device.id, &macs, &broadcasts).await;
                 }
+            }
+            if let Some(zone) = reply.time_zone.filter(|z| valid_zone(z) && device.time_zone.as_ref() != Some(z))
+                && state.db.set_device_time_zone(&device.id, &zone).await.is_ok()
+            {
+                state.events.emit(Event::DeviceChanged { device_id: device.id.clone() });
             }
             if let Err(e) = state
                 .db

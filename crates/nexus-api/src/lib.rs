@@ -110,6 +110,7 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
         .route("/activity", get(system::activity))
         // Devices and pairing
         .route("/devices", get(devices::list))
+        .route("/devices/activity", get(devices::activity))
         .route("/devices/{id}", patch(devices::update).delete(devices::remove))
         .route("/devices/introductions", get(introductions::settings).put(introductions::set_settings))
         .route("/devices/pair", post(devices::create_invite))

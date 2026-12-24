@@ -3,7 +3,7 @@ use sqlx::AssertSqlSafe;
 use nexus_common::types::{Device, Role};
 use nexus_common::{NexusError, Result, new_id, time::now_ms};
 
-const COLUMNS: &str = "id, name, device_type, public_key, network_address, is_local, last_seen, status, created_at, \n                       role, addresses, latency_ms, paired_at, version, allowed_roots, introduced_by, blocked_at, \n                       mac_addresses, broadcast";
+const COLUMNS: &str = "id, name, device_type, public_key, network_address, is_local, last_seen, status, created_at, \n                       role, addresses, latency_ms, paired_at, version, allowed_roots, introduced_by, blocked_at, \n                       mac_addresses, broadcast, time_zone, place";
 const LOCAL_DEVICE_KEY: &str = "local_device_id";
 
 impl Database {
@@ -33,6 +33,8 @@ impl Database {
             blocked_at: None,
             mac_addresses: None,
             broadcast: None,
+            time_zone: None,
+            place: None,
         };
         sqlx::query(
             "INSERT INTO devices (id, name, device_type, network_address, is_local, last_seen, status, created_at) \
@@ -159,7 +161,19 @@ impl Database {
         Ok(())
     }
 
-    /// Records a successful contact with a peer.
+    /// The time zone a device says it is in.
+    pub async fn set_device_time_zone(&self, id: &str, zone: &str) -> Result<()> {
+        sqlx::query("UPDATE devices SET time_zone = ? WHERE id = ?").bind(zone).bind(id).execute(&self.writer).await?;
+        Ok(())
+    }
+
+    /// Where a person says a device is; `None` goes back to its time zone.
+    pub async fn set_device_place(&self, id: &str, place: Option<&nexus_common::types::Place>) -> Result<()> {
+        let place = place.map(serde_json::to_string).transpose().map_err(NexusError::internal)?;
+        sqlx::query("UPDATE devices SET place = ? WHERE id = ?").bind(place).bind(id).execute(&self.writer).await?;
+        Ok(())
+    }
+
     /// What waking a device over the network needs (JSON arrays).
     pub async fn set_device_wake(&self, id: &str, macs: &str, broadcast: &str) -> Result<()> {
         sqlx::query("UPDATE devices SET mac_addresses = ?, broadcast = ? WHERE id = ?")
@@ -171,6 +185,7 @@ impl Database {
         Ok(())
     }
 
+    /// Records a successful contact with a peer.
     pub async fn mark_peer_online(
         &self,
         id: &str,

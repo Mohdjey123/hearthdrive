@@ -19,7 +19,7 @@ use axum::extract::{ConnectInfo, Extension, OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use nexus_common::events::Event;
 use nexus_common::time::now_ms;
-use nexus_common::types::{Device, PairingRequest, Role};
+use nexus_common::types::{Device, Place, PairingRequest, Role};
 use nexus_common::{Code, NexusError, VERSION};
 use nexus_database::{NewPairingRequest, NewPeer};
 use nexus_devices::invite::{ack_message, request_proof_message, status_message};
@@ -54,6 +54,42 @@ pub struct DeviceView {
     unreachable: Option<crate::peers::Unreachable>,
     /// It can be woken over the network (its network card is known).
     can_wake: bool,
+    /// Where a person says it is.
+    place: Option<Place>,
+}
+
+/// What a paired device is doing right now.
+#[derive(Serialize)]
+pub struct DeviceActivity {
+    id: String,
+    online: bool,
+    latency_ms: Option<i64>,
+    route: Option<String>,
+    rx_bps: u64,
+    tx_bps: u64,
+}
+
+/// `GET /devices/activity`: the paired devices' live state, cheap enough to
+/// ask for every second.
+pub async fn activity(State(s): State<SharedState>, _user: AuthUser) -> ApiResult<Json<Vec<DeviceActivity>>> {
+    let devices = s.db.list_peer_devices().await?;
+    Ok(Json(
+        devices
+            .into_iter()
+            .map(|d| {
+                let key = d.public_key.as_deref().and_then(nexus_network::public_key);
+                let (rx_bps, tx_bps) = key.as_ref().map_or((0, 0), |key| s.peer_health.rates(&d.id, s.net.p2p.traffic(key)));
+                DeviceActivity {
+                    online: d.status == "online" && d.blocked_at.is_none(),
+                    latency_ms: d.latency_ms,
+                    route: key.as_ref().and_then(|key| route_label(&s, key)),
+                    rx_bps,
+                    tx_bps,
+                    id: d.id,
+                }
+            })
+            .collect(),
+    ))
 }
 
 pub async fn list(State(s): State<SharedState>, _user: AuthUser) -> ApiResult<Json<Vec<DeviceView>>> {
@@ -78,6 +114,11 @@ pub async fn list(State(s): State<SharedState>, _user: AuthUser) -> ApiResult<Js
         let unreachable = if online || device.is_local { None } else { s.peer_health.problem(&device.id) };
         let can_wake = !device.is_local && !wake_details(&device).is_empty();
         let allowed_roots = device.allowed_root_list();
+        let place = device.place.as_deref().and_then(|p| serde_json::from_str(p).ok());
+        let mut device = device;
+        if device.is_local {
+            device.time_zone = crate::peers::time_zone();
+        }
         out.push(DeviceView {
             device,
             online,
@@ -91,6 +132,7 @@ pub async fn list(State(s): State<SharedState>, _user: AuthUser) -> ApiResult<Js
             tx_bps,
             unreachable,
             can_wake,
+            place,
         });
     }
     Ok(Json(out))
@@ -106,6 +148,10 @@ pub struct UpdateDevice {
     all_roots: Option<bool>,
     /// Block the device (a lost or stolen one) or let it in again.
     blocked: Option<bool>,
+    /// Where the device is, for the globe. Kept on this device only.
+    place: Option<Place>,
+    /// Go by the device's time zone again.
+    clear_place: Option<bool>,
 }
 
 /// Renames this node, or changes what a paired device may do here.
@@ -127,6 +173,13 @@ pub async fn update(
             return Err(NexusError::invalid("Use a name of up to 64 characters").into());
         }
         s.db.rename_device(&id, name).await?;
+    }
+    if req.clear_place == Some(true) || req.place.is_some() {
+        let place = match req.place.filter(|_| req.clear_place != Some(true)) {
+            Some(p) => Some(p.cleaned().ok_or_else(|| NexusError::invalid("This is not a place on Earth"))?),
+            None => None,
+        };
+        s.db.set_device_place(&id, place.as_ref()).await?;
     }
     if let Some(role) = req.role {
         if device.is_local {
@@ -610,6 +663,7 @@ pub async fn hello(State(s): State<SharedState>, user: AuthUser, headers: Header
         version: VERSION.into(),
         addresses: s.net.advertised(),
         wake: Some(local_wake_info().await),
+        time_zone: crate::peers::time_zone(),
     }))
 }
 
