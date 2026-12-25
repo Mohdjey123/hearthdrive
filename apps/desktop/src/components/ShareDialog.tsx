@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, Copy, Lock, Monitor, ShieldCheck, Share2 } from 'lucide-react'
 import { fileApi, type FileEntry, type ShareLink } from '../services/api'
 import { useResource } from '../hooks/useResource'
+import { markUsed } from '../stores/menu'
 import { navigate } from '../hooks/useRoute'
 import { formatBytes } from '../lib/format'
 import { copyText } from './Pairing'
@@ -123,6 +124,7 @@ export function ShareDialog({ file, prefix, onClose }: { file: FileEntry; prefix
         password: password || undefined,
       })
       setLink(made)
+      markUsed('shares')
     } catch (e) {
       setError((e as Error).message)
     } finally {

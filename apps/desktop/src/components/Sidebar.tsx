@@ -1,48 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpDown, Clapperboard, Copy, FileText, Folder, Images, FolderSync, Globe, HardDrive, HeartPulse, History, ImageUp, LayoutGrid, Link2, Menu, MonitorSmartphone, Puzzle, Settings, Wand2 } from 'lucide-react'
+import { Menu, Plus, type Folder } from 'lucide-react'
 import type { Page } from '../hooks/useRoute'
 import { navigate } from '../hooks/useRoute'
 import { subscribeStatus } from '../services/events'
 import { useTransfers } from '../stores/transfers'
 import { useSession } from '../stores/session'
-import { api, isMobile } from '../services/api'
+import { NAV, useMenu } from '../stores/menu'
+import { api } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { cx, StatusDot, useInertOutside } from './ui'
 import { hasTitleBar } from './TitleBar'
 import { useSheetOpen } from './Toasts'
-
-const NAV: { page: Page; label: string; icon: typeof Folder }[] = [
-  { page: 'overview', label: 'Overview', icon: LayoutGrid },
-  { page: 'globe', label: 'Globe', icon: Globe },
-  { page: 'files', label: 'Files', icon: Folder },
-  { page: 'photos', label: 'Photos', icon: Images },
-  { page: 'media', label: 'Media', icon: Clapperboard },
-  { page: 'documents', label: 'Documents', icon: FileText },
-  { page: 'storage', label: 'Storage', icon: HardDrive },
-  { page: 'automation', label: 'Automation', icon: Wand2 },
-  { page: 'plugins', label: 'Plugins', icon: Puzzle },
-  { page: 'health', label: 'Drive health', icon: HeartPulse },
-  { page: 'devices', label: 'Devices', icon: MonitorSmartphone },
-  { page: 'sync', label: 'Sync', icon: FolderSync },
-  { page: 'copies', label: 'Copies', icon: Copy },
-  { page: 'backups', label: 'Backups', icon: History },
-  { page: 'backup', label: 'Backup', icon: ImageUp },
-  { page: 'shares', label: 'Sharing', icon: Link2 },
-  { page: 'transfers', label: 'Transfers', icon: ArrowUpDown },
-  { page: 'settings', label: 'Settings', icon: Settings },
-]
-
-/** Pages that need storage on this device. Plugins too: they are installed
- *  on, and run against, the storage of the computer that has them, and
- *  paired devices may not install them on a computer. */
-export const PHONELESS: Page[] = ['automation', 'plugins', 'sync', 'copies', 'backups']
-/** Pages only phones have. */
-export const PHONE_ONLY: Page[] = ['backup']
-
-/** The pages this device shows. */
-export function pageAvailable(page: Page) {
-  return isMobile() ? !PHONELESS.includes(page) : !PHONE_ONLY.includes(page)
-}
+import { MenuPages } from './MenuPages'
 
 /** The HearthDrive mark: a hearth opening, drawn on a 32-unit grid. It takes
  *  the text colour; `micro` drops the opening for sizes under 20 px. */
@@ -66,10 +35,21 @@ function useActiveTransfers() {
   return transfers.filter((t) => t.status === 'uploading' || t.status === 'queued').length + running
 }
 
+/** The pages to show in the menu: the chosen ones, the one that is open, and
+ *  Transfers from when something is copied until the window closes. */
+function useShown(current: Page, active: number) {
+  const inMenu = useMenu()
+  const [copied, setCopied] = useState(false)
+  if (active > 0 && !copied) setCopied(true)
+  return NAV.filter((n) => inMenu(n.page) || n.page === current || (n.page === 'transfers' && copied))
+}
+
 export function Sidebar({ current }: { current: Page }) {
   const { phase } = useSession()
   const active = useActiveTransfers()
   const [live, setLive] = useState(false)
+  const pages = useShown(current, active)
+  const [choosing, setChoosing] = useState(false)
   useEffect(() => subscribeStatus(setLive), [])
   const nodeName = phase.kind === 'ready' ? phase.nodeName : ''
   const username = phase.kind === 'ready' ? phase.me.username : ''
@@ -83,8 +63,8 @@ export function Sidebar({ current }: { current: Page }) {
           <span className="text-[15px] font-bold">HearthDrive</span>
         </div>
       )}
-      <nav className="flex-1 space-y-0.5 px-2 py-2">
-        {NAV.filter((n) => pageAvailable(n.page)).map(({ page, label, icon: Icon }) => (
+      <nav aria-label="Pages" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+        {pages.map(({ page, label, icon: Icon }) => (
           <button
             key={page}
             onClick={() => navigate(page)}
@@ -100,7 +80,14 @@ export function Sidebar({ current }: { current: Page }) {
             )}
           </button>
         ))}
+        <button
+          onClick={() => setChoosing(true)}
+          className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] text-subtle transition-colors hover:bg-hover hover:text-fg"
+        >
+          <Plus className="size-4" /> More pages
+        </button>
       </nav>
+      {choosing && <MenuPages onClose={() => setChoosing(false)} />}
       <div className="border-t border-line px-4 py-3">
         <div className="flex items-center gap-2">
           <StatusDot tone={live ? 'online' : 'offline'} />
@@ -119,13 +106,14 @@ const TABS: Page[] = ['files', 'photos', 'devices']
 
 /** Navigation for narrow screens: four tabs along the bottom edge, and a
  *  sheet with the rest behind More. Material's guidance is three to five
- *  destinations in a bottom bar; a phone has eight pages. */
+ *  destinations in a bottom bar. */
 export function BottomNav({ current }: { current: Page }) {
   const active = useActiveTransfers()
   const [open, setOpen] = useState(false)
-  // A phone has no storage of its own, so nothing to show storage or sync for.
-  const tabs = NAV.filter((n) => TABS.includes(n.page) && pageAvailable(n.page))
-  const more = NAV.filter((n) => !TABS.includes(n.page) && pageAvailable(n.page))
+  const [choosing, setChoosing] = useState(false)
+  const pages = useShown(current, active)
+  const tabs = pages.filter((n) => TABS.includes(n.page))
+  const more = pages.filter((n) => !TABS.includes(n.page))
   const inMore = more.some((n) => n.page === current)
   useSheetOpen(open)
 
@@ -243,10 +231,19 @@ export function BottomNav({ current }: { current: Page }) {
                   </button>
                 </li>
               ))}
+              <li>
+                <button
+                  onClick={() => closeSheet(() => setChoosing(true))}
+                  className="flex min-h-[52px] w-full items-center gap-4 rounded-xl px-3 text-left text-[15px] text-muted active:bg-hover"
+                >
+                  <Plus className="size-5 shrink-0" /> More pages
+                </button>
+              </li>
             </ul>
           </div>
         </div>
       )}
+      {choosing && <MenuPages onClose={() => setChoosing(false)} />}
     </>
   )
 }

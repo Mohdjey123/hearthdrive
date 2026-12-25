@@ -28,6 +28,13 @@ How it works: every connection is QUIC with TLS 1.3, authenticated with the two 
 * **Limit what a person sees.** Next to each editor or viewer, the storage button opens **What … can use**: all storage, or chosen locations on this computer and on your paired devices. Everything else is invisible to them, on every device, including in search, sync, transfers and the activity log. Owners and administrators always see everything. A change applies to their very next request.
 * **Start with Windows.** **Settings** → **Start with Windows** starts HearthDrive in the system tray when you sign in, which also starts the storage service (a per-user start-up entry; no administrator rights). The tray menu shows what HearthDrive is doing and opens the HearthDrive folder, Transfers and Settings.
 
+## Your menu
+
+The menu starts short: Overview, Globe, Files, Photos, Devices and Settings (on a phone also Backup). Choose **More pages** at its end, or **Settings** → **Choose pages**, and tick what you use. Each device and browser keeps its own choice.
+
+* **Pages show up when you need them.** A page with something set up on it (a sync, a backup, a share link, a rule, a plugin) comes into the menu by itself, unless you took it out. **Transfers** shows while something is being copied.
+* **Taking a page out only hides it.** Its syncs, backups and links carry on, and buttons elsewhere in HearthDrive still open it.
+
 ## Sync and versions
 
 * **Sync a folder.** Open **Sync** → **New sync**, choose a folder here and a folder on a paired computer, and a direction: both ways, only to the device, or only from the device. Sync runs within about 20 seconds of a change here, every five minutes otherwise, and whenever you press **Sync now**.

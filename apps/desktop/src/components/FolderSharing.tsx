@@ -3,6 +3,7 @@ import { MessageSquare, Monitor, Trash2, User, UserPlus, Users, X } from 'lucide
 import {
   api, type Device, type FileApi, type FileComment, type FileEntry, type FolderAccess, type PeopleGroup, type Person, type SharedFolder,
 } from '../services/api'
+import { markUsed } from '../stores/menu'
 import { formatRelative } from '../lib/format'
 import { toast, toastError } from './Toasts'
 import { Badge, Button, ErrorNote, Field, IconButton, Input, Modal, Spinner } from './ui'
@@ -107,6 +108,7 @@ export function ShareFolderDialog({ target, onClose, onSaved }: {
     try {
       if (existing) await api.updateSharedFolder(existing.id, { name, members })
       else await api.shareFolder({ root_id: target.root_id, path: target.path, name, members })
+      markUsed('shares')
       toast(rows.length ? `Shared ${name} with ${rows.length} ${rows.length === 1 ? 'member' : 'members'}` : `Saved ${name}`)
       onSaved?.()
       onClose()

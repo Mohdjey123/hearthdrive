@@ -4,6 +4,7 @@ import { programsApi, uploadLinksApi, type UploadLink } from '../services/api'
 import { navigate } from '../hooks/useRoute'
 import { useResource } from '../hooks/useResource'
 import { useSession } from '../stores/session'
+import { markUsed } from '../stores/menu'
 import { formatBytes, formatDate, formatRelative } from '../lib/format'
 import { copyText } from './Pairing'
 import { toastError } from './Toasts'
@@ -78,6 +79,7 @@ export function AskForFilesDialog({ root_id, path, name, onClose }: { root_id: s
     setError('')
     try {
       setMade(await uploadLinksApi.create({ root_id, path, title, message, expires_days: days, max_mb: limit }))
+      markUsed('shares')
     } catch (e) {
       setError((e as Error).message)
     } finally {

@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { FolderOpen, HardDrive, Lock, LockOpen, LogOut, Monitor, Moon, Sun, Trash2, UserPlus } from 'lucide-react'
 import { api, closeAction, connection, fileApi, isMobile, libraryApi, isTauri, peerPrefix, setCloseAction, setTerminalEnabled, setTerminalShell, terminalApi, testTerminalShell, type TerminalInfo, thisDevice, type CloseAction, type Device, type Person, type Role, type StorageRoot, type User, type VirtualDriveStatus } from '../services/api'
+import { MenuPages } from '../components/MenuPages'
 import { SecurityPanel } from '../components/Security'
 import { ProgramsPanel } from '../components/Programs'
 import { toast, toastError } from '../components/Toasts'
@@ -931,6 +932,7 @@ export function Settings() {
   const [theme, setTheme] = useTheme()
   const info = useResource(() => api.systemInfo(), [])
   const [codesOpen, setCodesOpen] = useState(false)
+  const [choosing, setChoosing] = useState(false)
   const me = phase.kind === 'ready' ? phase.me : null
 
   const themes: { value: ThemePref; label: string; icon: typeof Sun }[] = [
@@ -942,6 +944,7 @@ export function Settings() {
   return (
     <div className="max-w-3xl">
       <PageHeader title="Settings" />
+      {choosing && <MenuPages onClose={() => setChoosing(false)} />}
 
       <Panel title="General" className="mb-4">
         <div className="divide-y divide-line">
@@ -960,6 +963,10 @@ export function Settings() {
                 </button>
               ))}
             </div>
+          </Row>
+          <Row label="Menu">
+            <Button size="sm" onClick={() => setChoosing(true)}>Choose pages</Button>
+            <p className="mt-1.5 text-[12px] text-subtle">Which pages the menu shows on this {thisDevice()}.</p>
           </Row>
           <NotificationsRow />
         </div>

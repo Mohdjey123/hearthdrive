@@ -310,7 +310,7 @@ body="Install the HearthDrive app on an Android phone and scan this computer's p
               )}
               <AddStorageForm onAdded={(r) => setRoots((rs) => [...rs, r])} submitLabel={roots.length ? 'Add another' : 'Add storage'} />
               <div className="flex justify-between border-t border-line pt-4">
-                <span className="self-center text-[12px] text-subtle">You can add more later under Storage.</span>
+                <span className="self-center text-[12px] text-subtle">You can add more later on Overview.</span>
                 <Button variant="primary" onClick={finish}>{roots.length ? 'Continue' : 'Skip for now'}</Button>
               </div>
             </div>

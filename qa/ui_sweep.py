@@ -90,6 +90,95 @@ def setup_nodes(work: Path):
     return a, b, ra['id']
 
 
+def menu(p, a: Node):
+    """The short menu, and people choosing their own pages, on a computer and a phone."""
+    browser = p.chromium.launch(channel='msedge')
+    errors = []
+
+    def open_at(size, shell, **opts):
+        ctx = browser.new_context(viewport=dict(zip(('width', 'height'), size)), **opts)
+        ctx.add_init_script(shell_script(a.token, shell))
+        page = ctx.new_page()
+        page.set_default_timeout(8000)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: m.type == 'error' and errors.append(m.text[:200]))
+        page.goto(a.base)
+        return page
+
+    try:
+        page = open_at((1366, 768), 'desktop')
+        nav = page.get_by_role('navigation', name='Pages')
+        items = lambda: [t.strip() for t in nav.get_by_role('button').all_inner_texts()]
+        short = ['Overview', 'Globe', 'Files', 'Photos', 'Devices', 'Sync', 'Settings', 'More pages']
+        dialog = page.get_by_role('dialog', name='Pages in your menu')
+        with R.check('ui', 'menu: short from the start, plus the sync that is set up', 'happy'):
+            wait_for(lambda: items() == short, 10, 0.2, f'the short menu, not {items()}')
+        with R.check('ui', 'menu: pages turned on and off, kept after a restart', 'happy'):
+            nav.get_by_role('button', name='More pages').click()
+            dialog.get_by_role('checkbox', name=re.compile('^Documents')).check()
+            dialog.get_by_role('checkbox', name=re.compile('^Globe')).uncheck()
+            dialog.get_by_role('checkbox', name=re.compile('^Sync')).uncheck()
+            page.screenshot(path=str(SHOTS / 'menu-choose.png'))
+            dialog.get_by_role('button', name='Done').click()
+            mine = ['Overview', 'Files', 'Photos', 'Documents', 'Devices', 'Settings', 'More pages']
+            assert items() == mine, items()
+            page.reload()
+            page.wait_for_load_state('networkidle')
+            page.wait_for_timeout(500)
+            assert items() == mine, items()
+        with R.check('ui', 'menu: a page that is not in it still opens, and shows while it is open', 'edge'):
+            page.goto(f'{a.base}/#/health')
+            nav.get_by_role('button', name='Drive health').wait_for()
+            nav.get_by_role('button', name='Files', exact=True).click()
+            nav.get_by_role('button', name='Drive health').wait_for(state='detached')
+        with R.check('ui', 'menu: without Overview the app opens on Files, and Reset brings the short menu back', 'edge'):
+            page.goto(f'{a.base}/#/settings')
+            page.get_by_role('button', name='Choose pages').click()
+            dialog.get_by_role('checkbox', name=re.compile('^Overview')).uncheck()
+            dialog.get_by_role('button', name='Done').click()
+            page.goto('about:blank')
+            page.goto(a.base)
+            page.wait_for_url('**/#/files')
+            nav.get_by_role('button', name='More pages').click()
+            dialog.get_by_role('button', name='Reset').click()
+            dialog.get_by_role('button', name='Done').click()
+            assert items() == short, items()
+            assert not errors, errors
+        page.context.close()
+
+        page = open_at((390, 800), 'mobile', is_mobile=True, has_touch=True)
+        nav = page.get_by_role('navigation', name='Main')
+        sheet = page.get_by_role('dialog', name='More', exact=True)
+        dialog = page.get_by_role('dialog', name='Pages in your menu')
+        rows = lambda: [t.strip() for t in sheet.get_by_role('listitem').all_inner_texts()]
+
+        def more():
+            nav.get_by_role('button', name='More').tap()
+            sheet.wait_for()
+            page.wait_for_timeout(600)
+
+        with R.check('ui', 'menu on a phone: More is short, and pages can be added and taken out', 'happy'):
+            more()
+            assert rows() == ['Overview', 'Globe', 'Backup', 'Settings', 'More pages'], rows()
+            page.screenshot(path=str(SHOTS / 'menu-phone.png'))
+            sheet.get_by_role('button', name='More pages').tap()
+            assert dialog.get_by_role('checkbox', name=re.compile('^(Sync|Plugins)')).count() == 0, 'offers pages a phone does not have'
+            assert dialog.get_by_text('Extras').count() == 0, 'a heading with no pages under it'
+            dialog.get_by_text('Media', exact=True).tap()
+            dialog.get_by_text('Photos', exact=True).tap()
+            page.screenshot(path=str(SHOTS / 'menu-phone-choose.png'))
+            page.go_back()
+            dialog.wait_for(state='detached')
+            assert [t.strip() for t in nav.get_by_role('button').all_inner_texts()] == ['Files', 'Devices', 'More']
+            more()
+            assert rows() == ['Overview', 'Globe', 'Media', 'Backup', 'Settings', 'More pages'], rows()
+            sheet.get_by_role('button', name='Media').tap()
+            page.wait_for_url('**/#/media')
+            assert not errors, errors
+    finally:
+        browser.close()
+
+
 def sweep(p, a: Node, engine: str, viewports: list[str], themes: list[str], shots: bool):
     launcher = {'chromium': lambda: p.chromium.launch(channel='msedge'), 'firefox': p.firefox.launch, 'webkit': p.webkit.launch}[engine]
     browser = launcher()
@@ -387,6 +476,7 @@ def main():
         time.sleep(3)
         with sync_playwright() as p:
             browser_sign_in(p, a)
+            menu(p, a)
             interactions(p, a, b, root)
             if QUICK:
                 sweep(p, a, 'chromium', ['phone', 'desktop'], ['light'], True)

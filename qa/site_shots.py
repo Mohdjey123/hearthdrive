@@ -159,7 +159,7 @@ def main():
         laptop = node('Laptop', 'Europe/Rome', work / 'laptop' / 'Work', work / 'laptop' / 'Backups')
         pair(pc, laptop)
         wait_online(pc, laptop.device_id)
-        wait_for(lambda: sum(m['count'] for m in pc.call('GET', '/photos/months')['months']) >= 30, 60, 1, 'the photos')
+        wait_for(lambda: sum(m['count'] for m in pc.call('GET', '/photos/months')['months']) >= 30, 150, 1, 'the photos')
         time.sleep(5)
         with sync_playwright() as p:
             b = Browser(p, pc, 1272, 820)

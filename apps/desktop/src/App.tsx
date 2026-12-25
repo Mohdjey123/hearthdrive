@@ -1,8 +1,9 @@
 import { Suspense, useEffect } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { useRoute } from './hooks/useRoute'
+import { navigate, useRoute } from './hooks/useRoute'
 import { SessionProvider, useSession } from './stores/session'
-import { BottomNav, Sidebar, Logo, pageAvailable } from './components/Sidebar'
+import { BottomNav, Sidebar, Logo } from './components/Sidebar'
+import { inMenu, pageAvailable, useFindUsed } from './stores/menu'
 import { androidBridge, isMobile } from './services/api'
 import { ErrorText } from './components/ErrorText'
 import { Toasts } from './components/Toasts'
@@ -34,6 +35,12 @@ function Shell() {
   const route = useRoute()
   useLaunchRoute()
   useEffect(loadPagesWhenIdle, [])
+  useFindUsed()
+  // Without an address the app opens on Overview, or on Files for someone
+  // who took Overview out of the menu.
+  useEffect(() => {
+    if (!window.location.hash && !inMenu('overview')) navigate('files')
+  }, [])
   // A phone holds no storage of its own: it opens on the files of the
   // computers it is paired with.
   const page = pageAvailable(route.page) ? route.page : isMobile() ? 'files' : 'overview'
