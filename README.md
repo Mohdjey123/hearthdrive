@@ -4,10 +4,10 @@
 
 **Your devices. Your storage. One cloud.**
 
-![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)
-![Platforms: Windows | Android](https://img.shields.io/badge/platforms-Windows%20%7C%20Android-informational)
-![Rust](https://img.shields.io/badge/backend-Rust%20%2B%20Axum-orange)
-![Tauri 2](https://img.shields.io/badge/app-Tauri%202%20%2B%20React-24c8db)
+![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-F5CB5C?labelColor=242423)
+![Platforms: Windows | Android](https://img.shields.io/badge/platforms-Windows%20%7C%20Android-F5CB5C?labelColor=242423)
+![Rust](https://img.shields.io/badge/backend-Rust%20%2B%20Axum-F5CB5C?labelColor=242423)
+![Tauri 2](https://img.shields.io/badge/app-Tauri%202%20%2B%20React-F5CB5C?labelColor=242423)
 
 **[Website](https://mohdjey123.github.io/hearthdrive/)** · **[Download](../../releases/latest)** · [Microsoft Store](https://apps.microsoft.com/detail/9n38f05grtpd) · [Release notes](docs/releases)
 
