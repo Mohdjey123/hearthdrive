@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type Hls from 'hls.js/light'
 import type { FragmentLoaderContext, HlsConfig, LoaderCallbacks, LoaderConfiguration } from 'hls.js'
 import { contentUrl, isTouch, libraryApi, type FileEntry, type VideoInfo } from '../services/api'
+import { loadPart } from '../lib/loadPart'
 import { ErrorNote, Spinner, cx } from './ui'
 
 /** Containers browsers play themselves; the rest are converted (with ffmpeg). */
@@ -61,7 +62,7 @@ async function measure(prefix: string, url: string): Promise<number> {
   return kbps
 }
 
-const loadHls = () => import('hls.js/light')
+const loadHls = () => loadPart(() => import('hls.js/light'))
 
 /**
  * Loads pieces of a converted video. The first one after a start, a jump or

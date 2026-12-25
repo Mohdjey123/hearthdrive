@@ -1,4 +1,5 @@
 import { lazy, type ComponentType } from 'react'
+import { loadPart } from '../lib/loadPart'
 
 // Pages come in when they are first opened, so the app itself starts with
 // only what its first screen needs. Overview and Files are that screen and
@@ -9,7 +10,7 @@ const loads: (() => Promise<unknown>)[] = []
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function page<P extends ComponentType<any>>(load: () => Promise<P>) {
   loads.push(load)
-  return lazy(async () => ({ default: await load() }))
+  return lazy(async () => ({ default: await loadPart(load) }))
 }
 
 export const Duplicates = page(() => import('./Duplicates').then((m) => m.Duplicates))
@@ -33,7 +34,8 @@ export const Terminal = page(() => import('./Terminal').then((m) => m.Terminal))
 export const Setup = page(() => import('./Setup').then((m) => m.Setup))
 export const Login = page(() => import('./Login').then((m) => m.Login))
 
-/** Fetches the other pages one by one while nothing else goes on, so opening one shows no wait. */
+/** Fetches the other pages one by one while nothing else goes on, so opening
+ *  one shows no wait. One that fails now is fetched when it is opened. */
 export function loadPagesWhenIdle() {
   let stopped = false
   const next = async (at: number) => {

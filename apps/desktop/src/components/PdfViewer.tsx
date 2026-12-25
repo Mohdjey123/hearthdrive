@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
+import { loadPart } from '../lib/loadPart'
 import { IconButton, Spinner } from './ui'
 
 type PdfDoc = { numPages: number; getPage: (n: number) => Promise<PdfPage> }
@@ -11,8 +12,8 @@ type PdfPage = {
 /** pdf.js, loaded the first time a PDF is opened (it is large). The legacy
  *  build also runs in older phone web views. */
 async function pdfjs() {
-  const lib = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  const worker = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default
+  const lib = await loadPart(() => import('pdfjs-dist/legacy/build/pdf.mjs'))
+  const worker = (await loadPart(() => import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'))).default
   lib.GlobalWorkerOptions.workerSrc = worker
   return lib
 }

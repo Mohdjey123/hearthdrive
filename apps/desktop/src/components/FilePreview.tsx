@@ -3,12 +3,13 @@ import { ChevronLeft, ChevronRight, Download, ExternalLink, Share2, Tag } from '
 import { androidBridge, contentUrl, fileApi, isMobile, libraryApi, type ArchiveListing, type DocText, type FileEntry, type FileTag } from '../services/api'
 import { startActivity, toast, toastError } from './Toasts'
 import { formatBytes, formatDate, previewKind } from '../lib/format'
+import { loadPart } from '../lib/loadPart'
 import { FileIcon } from './FileIcon'
 import { Comments } from './FolderSharing'
 import { VideoPlayer } from './VideoPlayer'
 import { Button, IconButton, Modal, Spinner, cx } from './ui'
 
-const PdfViewer = lazy(() => import('./PdfViewer').then((m) => ({ default: m.PdfViewer })))
+const PdfViewer = lazy(() => loadPart(() => import('./PdfViewer')).then((m) => ({ default: m.PdfViewer })))
 
 /** What is inside a .zip, .7z or .tar file. */
 function ArchivePreview({ file, prefix }: { file: FileEntry; prefix: string }) {

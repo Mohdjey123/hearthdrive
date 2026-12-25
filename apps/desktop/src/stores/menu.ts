@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { ArrowUpDown, Clapperboard, Copy, FileText, Folder, Images, FolderSync, Globe, HardDrive, HeartPulse, History, ImageUp, LayoutGrid, Link2, MonitorSmartphone, Puzzle, Settings, Wand2 } from 'lucide-react'
 import type { Page } from '../hooks/useRoute'
 import { api, fileApi, isMobile, rulesApi, toolsApi, uploadLinksApi } from '../services/api'
+import { useRole } from './session'
 
 /** Every page the menu can hold, in the order it shows them. `about` says
  *  what a page is for, where people choose their pages. */
@@ -118,18 +119,22 @@ export function useMenu(): (page: Page) => boolean {
 
 export const inMenu = (page: Page) => shown(choice, page)
 
-/** Asks this device which pages have something set up on them. A page whose
- *  answer fails (offline, or not for this person) stays as it was. */
-async function findUsed() {
+/** Asks this device which pages have something set up on them, and only what
+ *  this person may see. A page whose answer fails (offline) stays as it was. */
+async function findUsed(manages: boolean, writes: boolean) {
   const some = (list: Promise<unknown[]>) => list.then((l) => l.length > 0)
   const pairs = api.syncPairs()
   const checks: [Page, Promise<boolean>][] = [
     ['sync', pairs.then((l) => l.some((p) => p.mode !== 'copy'))],
     ['copies', pairs.then((l) => l.some((p) => p.mode === 'copy'))],
     ['backups', some(api.snapshotSets())],
-    ['automation', some(rulesApi.list())],
-    ['plugins', toolsApi.plugins().then((l) => l.store.some((p) => p.installed) || l.plugins.some((p) => p.enabled))],
-    ['shares', Promise.allSettled([fileApi().shares(), api.sharedFolders(), api.sharedWithMe(), uploadLinksApi.list()]).then((all) => {
+    ['automation', manages ? some(rulesApi.list()) : Promise.resolve(false)],
+    ['plugins', !manages ? Promise.resolve(false) : toolsApi.plugins().then((l) => l.store.some((p) => p.installed) || l.plugins.some((p) => p.enabled))],
+    ['shares', Promise.allSettled([
+      api.sharedWithMe(),
+      ...(writes ? [fileApi().shares(), uploadLinksApi.list()] : []),
+      ...(manages ? [api.sharedFolders()] : []),
+    ]).then((all) => {
       if (all.some((r) => r.status === 'fulfilled' && r.value.length > 0)) return true
       if (all.some((r) => r.status === 'rejected')) throw new Error('not known')
       return false
@@ -146,7 +151,8 @@ async function findUsed() {
 
 /** Looks once per start. A phone holds nothing of its own to look for. */
 export function useFindUsed() {
+  const { manages, writes } = useRole()
   useEffect(() => {
-    if (!isMobile()) void findUsed()
-  }, [])
+    if (!isMobile()) void findUsed(manages, writes)
+  }, [manages, writes])
 }

@@ -90,6 +90,54 @@ def setup_nodes(work: Path):
     return a, b, ra['id']
 
 
+def away(p, a: Node):
+    """The connection drops while the app fetches its pages, and an update takes their files away."""
+    browser = p.chromium.launch(channel='msedge')
+    gone = re.compile(r'/assets/Devices-[^/]+\.js$')
+
+    def open_app():
+        ctx = browser.new_context(viewport={'width': 1366, 'height': 768})
+        ctx.add_init_script(shell_script(a.token, 'desktop'))
+        page = ctx.new_page()
+        page.set_default_timeout(15000)
+        return page
+
+    try:
+        with R.check('ui', 'away: a dropped connection while pages load does not reload the app', 'edge'):
+            page = open_app()
+            page.goto(a.base)
+            nav = page.get_by_role('navigation', name='Pages')
+            nav.get_by_role('button', name='Photos').wait_for()
+            page.evaluate('window.sameApp = true')
+            page.context.set_offline(True)
+            page.wait_for_timeout(3000)
+            nav.get_by_role('button', name='Devices').click()
+            page.wait_for_timeout(1500)
+            assert page.evaluate('window.sameApp') is True, 'the app was reloaded while offline'
+            assert nav.get_by_role('button', name='Files', exact=True).is_visible(), 'the app is gone'
+            page.context.set_offline(False)
+            page.get_by_role('button', name='Add device').first.wait_for()
+            page.context.close()
+        with R.check('ui', 'away: a page whose file is gone after an update starts the app over, once', 'edge'):
+            page = open_app()
+            loads = []
+            page.on('framenavigated', lambda f: loads.append(f.url))
+            page.route(gone, lambda r: r.fulfill(status=404, body=''))
+            page.goto(a.base)
+            nav = page.get_by_role('navigation', name='Pages')
+            page.wait_for_timeout(3000)
+            before = page.evaluate('performance.timeOrigin')
+            nav.get_by_role('button', name='Devices').click()
+            wait_for(lambda: page.evaluate('performance.timeOrigin') != before, 10, 0.2, 'the app to start over')
+            second = page.evaluate('performance.timeOrigin')
+            page.wait_for_timeout(8000)
+            assert page.evaluate('performance.timeOrigin') == second, 'it keeps starting over'
+            assert nav.get_by_role('button', name='Files', exact=True).is_visible(), 'the app is gone'
+            page.context.close()
+    finally:
+        browser.close()
+
+
 def menu(p, a: Node):
     """The short menu, and people choosing their own pages, on a computer and a phone."""
     browser = p.chromium.launch(channel='msedge')
@@ -477,6 +525,7 @@ def main():
         with sync_playwright() as p:
             browser_sign_in(p, a)
             menu(p, a)
+            away(p, a)
             interactions(p, a, b, root)
             if QUICK:
                 sweep(p, a, 'chromium', ['phone', 'desktop'], ['light'], True)
