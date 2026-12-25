@@ -17,7 +17,7 @@ HearthDrive turns the computers you already own into one private cloud. Install 
 
 Your files stay on your own machines, right where they are, and devices talk to each other over end-to-end encrypted connections. Free and open source, with no account and no subscription.
 
-![HearthDrive on a computer called Living room PC, showing a folder of photos](site/img/files.webp)
+![The Globe page: this computer and four connected devices on a dark Earth, with a file on its way to one of them](site/img/globe.webp)
 
 <table>
 <tr>
@@ -38,7 +38,7 @@ Your files stay on your own machines, right where they are, and devices talk to 
 </tr>
 </table>
 
-The screenshots show two demo computers with sample files.
+The screenshots show demo devices with sample files.
 
 ## What it does
 
