@@ -30,6 +30,15 @@
     <!-- No backups of the app's data: it holds the device key (Android has no
          DPAPI, so it is protected by the app's private storage) and sessions.
          A backup restored on another phone would clone this device. -->
+    <!-- "Open in another app" asks Android which apps open a file. Without
+         this it always hears that there are none (Android 11 and later). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"

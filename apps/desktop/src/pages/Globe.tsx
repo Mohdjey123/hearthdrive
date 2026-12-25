@@ -208,7 +208,7 @@ export function Globe() {
   return (
     // Always dark: it is space.
     <div data-theme="dark" className="relative -m-4 h-[calc(100%+2rem)] min-h-[420px] overflow-hidden bg-bg text-fg md:-m-6 md:h-[calc(100%+3rem)]">
-      <div ref={box} className="absolute inset-0 overflow-hidden" data-testid="globe">
+      <div ref={box} className="absolute inset-0 touch-none overflow-hidden" data-testid="globe">
         {drawable &&
           peers.map(({ device: d }) => {
             const show = moving(d) || ((hovered === d.id || selected === d.id) && d.online)
@@ -226,6 +226,7 @@ export function Globe() {
           placed.map(({ device: d }) => (
             <button
               key={d.id}
+              data-device={d.id}
               ref={(el) => void (el ? labels.current.set(d.id, el) : labels.current.delete(d.id))}
               onClick={() => setSelected(d.id)}
               onPointerEnter={() => setHovered(d.id)}

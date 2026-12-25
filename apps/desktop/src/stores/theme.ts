@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { androidBridge } from '../services/api'
 
 export type ThemePref = 'dark' | 'light' | 'system'
 const KEY = 'nexus.theme'
@@ -15,6 +16,7 @@ function apply(pref: ThemePref) {
   const resolved =
     pref === 'system' ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : pref
   document.documentElement.dataset.theme = resolved
+  androidBridge()?.setLightTheme?.(resolved === 'light')
 }
 
 apply(read())

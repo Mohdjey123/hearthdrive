@@ -816,6 +816,11 @@ fn set_close_action(app: tauri::AppHandle, action: String) -> Result<(), String>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Web requests need this first, even to this phone's own node, or they
+    // panic and the page waits for ever. The node sets it too, but on Android
+    // that is another process.
+    #[cfg(mobile)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = tauri::Builder::default();
     // Registered first, so a second copy hands over before doing anything.
     #[cfg(desktop)]

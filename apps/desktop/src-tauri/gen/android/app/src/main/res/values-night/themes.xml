@@ -1,8 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.nexus_desktop" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- The app draws its own dark background under the system bars,
-             so the bar icons are always light. -->
+        <!-- The app starts dark, so the bar icons start light. The page
+             changes them with its theme (MainActivity's setLightTheme). -->
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="android:windowBackground">@color/nexus_background</item>

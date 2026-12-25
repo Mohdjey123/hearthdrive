@@ -299,6 +299,15 @@ def interactions(p, a: Node, b: Node, root: str):
             page.wait_for_timeout(500)
             assert abs(middle(spot('Desk'))[0] - x) > 20, 'dragging does not turn it'
             assert page.get_by_role('region', name=re.compile('^About ')).count() == 0, 'dragging opened a device'
+            # The names lie over the globe, and must not be in the way.
+            x, y = middle(spot('Desk'))
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x - 150, y, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(500)
+            assert middle(spot('Desk'))[0] < x - 20, 'dragging from a name does not turn it'
+            assert page.get_by_role('region', name=re.compile('^About ')).count() == 0, 'dragging from a name opened the device'
             page.get_by_role('button', name='Zoom in').click()
             page.get_by_role('button', name='Show all devices').click()
             page.wait_for_timeout(1800)

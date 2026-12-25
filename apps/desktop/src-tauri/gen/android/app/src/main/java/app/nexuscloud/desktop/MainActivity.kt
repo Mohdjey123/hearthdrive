@@ -26,6 +26,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import java.io.File
 import org.json.JSONArray
 
@@ -74,8 +75,9 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    // The app draws its own dark background under the system bars, so the
-    // status and navigation bar icons are always light.
+    // The app draws its own background under the system bars. It starts dark,
+    // so their icons start light; the page says when it is light
+    // (`setLightTheme`).
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -287,6 +289,17 @@ class MainActivity : TauriActivity() {
     /** Whether HearthDrive may read and change all files on the phone. */
     @JavascriptInterface
     fun hasAllFiles(): Boolean = this@MainActivity.hasAllFiles()
+
+    /** The page's theme, so that the clock and battery can be read over it. */
+    @JavascriptInterface
+    fun setLightTheme(light: Boolean) {
+      runOnUiThread {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+          isAppearanceLightStatusBars = light
+          isAppearanceLightNavigationBars = light
+        }
+      }
+    }
 
     /** Asks for access to all files; the page hears `nexus-all-files` after. */
     @JavascriptInterface

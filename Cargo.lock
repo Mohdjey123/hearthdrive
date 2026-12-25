@@ -4294,6 +4294,7 @@ dependencies = [
  "nexus-common",
  "nexus-core",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

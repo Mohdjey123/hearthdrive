@@ -175,7 +175,7 @@ export class Globe {
   private around = false
   private hovered: string | null = null
   private selected: string | null = null
-  private press: { x: number; y: number } | null = null
+  private press: { x: number; y: number; name?: string } | null = null
   private pointer: { x: number; y: number } | null = null
   private observer: ResizeObserver
   private placing = false
@@ -233,7 +233,10 @@ export class Globe {
     canvas.addEventListener('pointerdown', this.onDown)
     canvas.addEventListener('pointermove', this.onMove)
     canvas.addEventListener('pointerup', this.onUp)
+    canvas.addEventListener('pointercancel', this.onCancel)
     canvas.addEventListener('pointerleave', this.onLeave)
+    box.addEventListener('pointerdown', this.onName)
+    box.addEventListener('wheel', this.onNameWheel, { passive: false })
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(box)
     this.resize()
@@ -336,6 +339,8 @@ export class Globe {
 
   dispose() {
     this.disposed = true
+    this.box.removeEventListener('pointerdown', this.onName)
+    this.box.removeEventListener('wheel', this.onNameWheel)
     cancelAnimationFrame(this.frame)
     this.observer.disconnect()
     this.controls.dispose()
@@ -507,6 +512,20 @@ export class Globe {
     this.press = this.at(e)
     if (!this.placing) this.renderer.domElement.style.cursor = 'grabbing'
   }
+  /** The names lie over the globe. A finger or a mouse that lands on one still
+      turns and zooms it: the canvas takes the pointer from there. */
+  private onName = (e: PointerEvent) => {
+    const canvas = this.renderer.domElement
+    if (e.target === canvas || this.placing) return
+    canvas.dispatchEvent(new PointerEvent(e.type, e))
+    const name = (e.target as Element).closest<HTMLElement>('[data-device]')?.dataset.device
+    if (this.press && name) this.press.name = name
+  }
+  private onNameWheel = (e: WheelEvent) => {
+    if (e.target === this.renderer.domElement) return
+    e.preventDefault()
+    this.renderer.domElement.dispatchEvent(new WheelEvent(e.type, e))
+  }
   private onMove = (e: PointerEvent) => {
     this.pointer = e.pointerType === 'mouse' ? this.at(e) : null
   }
@@ -514,13 +533,16 @@ export class Globe {
     this.pointer = null
     if (this.told) this.events.onHover((this.told = null))
   }
+  private onCancel = () => {
+    this.press = null
+  }
   private onUp = (e: PointerEvent) => {
     const from = this.press
     const at = this.at(e)
     this.press = null
     // A turn of the globe is not a click.
     if (!from || Math.hypot(at.x - from.x, at.y - from.y) > 6) return
-    if (!this.placing) return this.events.onSelect(this.find(at.x, at.y, e.pointerType === 'mouse' ? 1 : 1.6))
+    if (!this.placing) return this.events.onSelect(from.name ?? this.find(at.x, at.y, e.pointerType === 'mouse' ? 1 : 1.6))
     const ray = new Raycaster()
     ray.setFromCamera(new Vector2((at.x / this.size.w) * 2 - 1, 1 - (at.y / this.size.h) * 2), this.camera)
     const hit = ray.ray.origin.clone()
