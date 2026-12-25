@@ -18,6 +18,7 @@ pub mod p2p;
 pub mod peers;
 pub mod plugin_store;
 pub mod plugins;
+pub mod review;
 pub mod power;
 pub mod programs;
 pub mod s3;
@@ -84,13 +85,16 @@ const UI_CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws
 
 /// The API's routes, under `/api/v1`.
 pub(crate) fn api_routes(state: SharedState) -> Router {
-    use routes::{backup, bundles, commands, devices, library, photos, files, folder_zip, health, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive, video as videos};
+    use routes::{backup, bundles, commands, devices, library, photos, files, folder_zip, health, history, introductions, network, security, shares, sharing, snapshots, storage, sync, system, terminal, tools, transfers, updates, uploads, users, vdrive, video as videos};
     Router::new()
         .route("/health", get(system::health))
         .route("/setup/status", get(system::setup_status))
         .route("/setup", post(system::setup))
         .route("/auth/login", post(system::login))
         .route("/auth/login/code", post(security::login_code))
+        .route("/auth/login/setup", post(security::login_setup))
+        .route("/auth/login/setup/finish", post(security::login_setup_finish))
+        .route("/auth/policy", get(security::policy).put(security::set_policy))
         .route("/auth/passkey/start", post(security::passkey_start))
         .route("/auth/passkey", post(security::passkey_sign_in))
         .route("/auth/security", get(security::get))
@@ -108,6 +112,10 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
         .route("/auth/me", get(system::me))
         .route("/system/info", get(system::info))
         .route("/activity", get(system::activity))
+        .route("/activity/find", get(history::find))
+        .route("/history", get(history::list))
+        .route("/history/export", post(history::export))
+        .route("/history/export/{id}/{filename}", get(history::exported))
         // Devices and pairing
         .route("/devices", get(devices::list))
         .route("/devices/activity", get(devices::activity))
@@ -284,6 +292,7 @@ pub(crate) fn api_routes(state: SharedState) -> Router {
         .route("/files/{id}/tags", get(library::file_tags).put(library::set_file_tags))
         .route("/files/{id}/restore", post(files::restore))
         .route("/files/{id}/comments", get(sharing::comments).post(sharing::add_comment))
+        .route("/files/{id}/comments/audience", get(sharing::audience))
         .route("/files/{id}/comments/{comment}", delete(sharing::remove_comment))
         .route("/trash", get(files::trash))
         .route("/trash/{id}", delete(files::purge))

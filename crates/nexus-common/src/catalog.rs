@@ -18,6 +18,13 @@ use std::sync::OnceLock;
 
 static CATALOG: &str = include_str!("../errors.json");
 
+/// What each action in the activity log is called (`file.moved` is
+/// "Moved"): `actions.json`, which the app uses too.
+pub fn actions() -> &'static std::collections::BTreeMap<String, String> {
+    static ACTIONS: OnceLock<std::collections::BTreeMap<String, String>> = OnceLock::new();
+    ACTIONS.get_or_init(|| serde_json::from_str(include_str!("../actions.json")).expect("actions.json is valid (a test checks it)"))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Entry {
     /// `HD-2001`
@@ -60,7 +67,7 @@ macro_rules! codes {
 codes! {
     // People, signing in and permissions
     WrongPassword, WrongCode, AccountLocked, RoleTooLow, NotForDevices, OnlyOnDevice, LastOwner, NameTaken,
-    PasswordTooShort, AlreadySetUp, SignInWrong,
+    PasswordTooShort, AlreadySetUp, SignInWrong, TwoStepRequired,
     // Files and storage
     StorageOffline, StorageReadOnly, NotEnoughSpace, NoRoomToExtract, AlreadyExists, ExistsInDestination,
     MovedMeanwhile, FolderIntoItself, StorageOverlaps, SystemLocation, OwnDataFolder, ReservedFolder, StillIndexing,
@@ -229,6 +236,12 @@ mod tests {
         assert_eq!(without_code(&e.to_string()), "{why} is offline");
         assert_eq!(without_code("(HD-2001) is offline"), "(HD-2001) is offline");
         assert_eq!(Code::WrongCode.says("No").to_string(), "No (HD-1002)");
+    }
+
+    #[test]
+    fn every_action_has_a_name() {
+        assert_eq!(actions()["file.moved"], "Moved");
+        assert!(actions().values().all(|n| !n.trim().is_empty()));
     }
 
     /// `docs/error-codes.md` is made from the catalog. After changing it:

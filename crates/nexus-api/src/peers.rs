@@ -313,7 +313,8 @@ pub(crate) fn peer_error(name: &str, status: axum::http::StatusCode, body: &[u8]
             }
             "rate_limited" => NexusError::RateLimited,
             "conflict" => NexusError::Conflict(format!("{name}: {}", b.error.message)),
-            "unauthorized" | "permission_denied" => NexusError::PermissionDenied(format!("{name}: {}", b.error.message)),
+            "unauthorized" => NexusError::PermissionDenied(format!("{name}: {}", b.error.message)),
+            "permission_denied" => NexusError::PermissionDenied(with_id(b.error.message, b.error.id)),
             "insufficient_storage" => NexusError::InsufficientStorage(format!("{name}: {}", b.error.message)),
             // Worth trying again: the device is busy, offline or had a hiccup.
             "peer_unreachable" | "unavailable" | "io_error" | "internal_error" | "database_error" => {

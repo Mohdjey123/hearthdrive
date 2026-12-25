@@ -20,6 +20,7 @@ Made from `crates/nexus-common/errors.json`; change it there.
 | `HD-1009` | Use a password of at least 8 characters | The password is shorter than HearthDrive allows. | Choose a longer one. |
 | `HD-1010` | This node is already set up | This device already has an account. | Sign in instead. |
 | `HD-1011` | Incorrect username or password | No account on this device has that name with that password. | Check both, and Caps Lock. Each device has its own accounts, so use the one of the device you are signing in to. |
+| `HD-1012` | Everyone who signs in here must use two-step sign-in | An owner or administrator requires two-step sign-in on this device. | Keep it on. If you lost your authenticator app, use a recovery code, or ask an owner to reset it. |
 
 ## Files and storage
 

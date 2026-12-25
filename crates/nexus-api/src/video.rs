@@ -48,6 +48,10 @@ pub const COPY_HEIGHTS: [u32; 3] = [540, 720, 1080];
 /// Qualities to watch in, and their bitrate in kbit/s.
 const STEPS: [(u32, u32); 6] = [(2160, 18_000), (1440, 10_000), (1080, 6_000), (720, 3_000), (480, 1_400), (360, 700)];
 
+/// Also offered through links: about what a free relay carries as it plays.
+const LINK_CLASS: u32 = 240;
+const LINK_KBPS: u32 = 240;
+
 pub fn ffmpeg() -> Option<PathBuf> {
     static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOUND
@@ -126,8 +130,36 @@ impl Probe {
     }
 
     pub fn kbps_at(&self, class: u32) -> u32 {
+        if class == LINK_CLASS && self.class() > class {
+            return LINK_KBPS;
+        }
         let base = STEPS.iter().rev().find(|(h, _)| *h >= class).map(|(h, k)| k * class / h).unwrap_or(STEPS[0].1);
         if self.fps > 35.0 { base * 14 / 10 } else { base }
+    }
+
+    pub fn sound_kbps(&self, class: u32) -> u32 {
+        if class == LINK_CLASS && self.class() > class { 64 } else { 128 }
+    }
+
+    /// Pictures a second of what is played.
+    fn fps_at(&self, class: u32) -> f64 {
+        let top = if class == LINK_CLASS && self.class() > class { 30.0 } else { 60.0 };
+        if self.fps > top * 1.01 {
+            self.fps / (self.fps / top - 0.01).ceil()
+        } else if self.fps >= 5.0 {
+            self.fps
+        } else {
+            30.0
+        }
+    }
+
+    /// Qualities to offer through a link, best first.
+    pub fn link_qualities(&self, hardware: bool) -> Vec<u32> {
+        let mut list = self.qualities(hardware);
+        if self.class() as f64 > LINK_CLASS as f64 * 1.15 {
+            list.push(LINK_CLASS);
+        }
+        list
     }
 
     /// Qualities to offer, best first.
@@ -476,7 +508,7 @@ pub fn quality_playlist(p: &Probe, class: u32, ticket: &str) -> String {
 /// Piece `n` of a video in one quality, made now if it is not there yet.
 pub async fn piece(s: &SharedState, file: &FileEntry, class: u32, n: u32) -> Result<PathBuf> {
     let p = probe(s, file).await?;
-    if n >= p.pieces() || !p.qualities(true).contains(&class) {
+    if n >= p.pieces() || !p.link_qualities(true).contains(&class) {
         return Err(NexusError::NotFound("Part of the video".into()));
     }
     let dir = pieces_dir(s).join(format!("{}-{}", file.id, file.modified_at.unwrap_or(0))).join(class.to_string());
@@ -530,7 +562,7 @@ async fn start_or_join(s: &SharedState, file: &FileEntry, p: &Arc<Probe>, dir: &
     let end = (n + 1..p.pieces()).find(|i| piece_path(dir, *i).exists()).unwrap_or(p.pieces());
     let from = (n * PIECE_SECS) as f64;
     let to = ((end * PIECE_SECS) as f64).min(p.duration_ms as f64 / 1000.0);
-    let fps = if p.fps > 60.0 { p.fps / (p.fps / 60.0).ceil() } else if p.fps >= 5.0 { p.fps } else { 30.0 };
+    let fps = p.fps_at(class);
 
     let mut cmd = command(&exe, false);
     cmd.current_dir(dir).args(["-v", "error"]);
@@ -546,7 +578,7 @@ async fn start_or_join(s: &SharedState, file: &FileEntry, p: &Arc<Probe>, dir: &
         .args(["-t", &format!("{:.3}", to - from), "-vf", &filter])
         .args(enc.args(p.kbps_at(class)))
         .args(["-force_key_frames", &format!("expr:gte(t,n_forced*{PIECE_SECS})")])
-        .args(["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000"])
+        .args(["-c:a", "aac", "-b:a", &format!("{}k", p.sound_kbps(class)), "-ac", "2", "-ar", "48000"])
         // Times stay above zero, so no run shifts them.
         .args(["-output_ts_offset", &format!("{:.3}", from + 10.0)])
         .args(["-f", "hls", "-hls_time", &PIECE_SECS.to_string(), "-hls_list_size", "0", "-hls_segment_type", "mpegts"])
@@ -909,6 +941,11 @@ At least one output file must be specified"#;
         assert_eq!(sized(2160, 3840).qualities(true)[0], 2160);
         assert_eq!(sized(720, 576).qualities(true), [576, 480, 360]);
         assert_eq!(sized(320, 180).qualities(true), [180]);
+        assert_eq!(sized(1920, 800).link_qualities(false), [1080, 720, 480, 360, 240]);
+        assert_eq!(sized(320, 180).link_qualities(false), [180]);
+        assert_eq!((sized(1920, 1080).kbps_at(240), sized(1920, 1080).sound_kbps(240)), (240, 64));
+        let fast = Probe { fps: 59.94, ..sized(1920, 1080) };
+        assert!((fast.fps_at(240) - 29.97).abs() < 0.01 && (fast.fps_at(720) - 59.94).abs() < 0.01);
         assert_eq!(sized(1920, 800).size_at(720), (1280, 534));
         assert_eq!(sized(1080, 1920).size_at(720), (720, 1280));
         assert!(sized(720, 576).kbps_at(576) > 1400 && sized(720, 576).kbps_at(576) < 3000);

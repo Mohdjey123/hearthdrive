@@ -46,8 +46,9 @@ const LOCAL_ONLY: &[&str] = &["/api/v1/documents/settings", "/api/v1/terminal/se
 
 /// Single calls outside those areas: which folders here are shared with the
 /// calling device (its Files page starts there when it may not see whole
-/// storage locations). Making and changing shares stays local.
-const DEVICE_CALLS: &[(&str, &str)] = &[("GET", "/api/v1/shared-folders/mine")];
+/// storage locations; making and changing shares stays local), and the
+/// history, as far as the caller's role lets them see it.
+const DEVICE_CALLS: &[(&str, &str)] = &[("GET", "/api/v1/shared-folders/mine"), ("GET", "/api/v1/activity/find")];
 
 /// The one unsigned call: a device that is not paired yet asking to pair.
 const PAIRING_REQUEST: &str = "/api/v1/pairing/request";
@@ -211,6 +212,10 @@ mod tests {
         // Management, relaying and events stay local.
         assert!(!admissible(&req("GET", "/api/v1/devices", true, false)));
         assert!(!admissible(&req("GET", "/api/v1/peers/x/proxy/files", true, false)));
+        assert!(admissible(&req("GET", "/api/v1/activity/find", true, false)));
+        for path in ["/api/v1/activity", "/api/v1/history", "/api/v1/auth/policy"] {
+            assert!(!admissible(&req("GET", path, true, false)), "{path}");
+        }
         assert!(!admissible(&req("GET", "/api/v1/events", true, false)));
         // Plugins are installed and run only by people on the computer.
         assert!(!admissible(&req("GET", "/api/v1/plugins", true, false)));

@@ -40,8 +40,9 @@ pub use docs::{Count, DOCUMENT_EXTENSIONS, DOCUMENT_TAGS, DocEdit, DocFilter, Do
 pub use rules::{Rule, RuleScope};
 pub use media::{Album, AlbumMember, LibraryFilter, MediaInfo, MediaItem, MonthCount, MusicAlbum, PhotoFilter, PhotoHash, Place, Playback};
 pub use security::{Passkey, SessionInfo, TotpState, UserSecurity};
-pub use shares::{NewShare, Share};
-pub use sharing::{Comment, FolderAccess, FolderGrant, FolderMember, SharedFolder};
+pub use activity::{ActivityFilter, OnlyBy};
+pub use shares::{NewReview, NewShare, Share};
+pub use sharing::{Comment, NewComment, FolderAccess, FolderGrant, FolderMember, SharedFolder};
 pub use upload_links::{NewUploadLink, UploadLink};
 pub use snapshots::{NewSnapshotSet, Schedule, Snapshot, SnapshotFile, SnapshotSet};
 pub use video::{COPIES_FOLDER, OptimizeCounts, OptimizeFolder, OptimizedCopy};

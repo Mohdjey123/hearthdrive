@@ -10,7 +10,7 @@ import { Toasts } from './components/Toasts'
 import { Button, Spinner } from './components/ui'
 import { Overview } from './pages/Overview'
 import { Files } from './pages/Files'
-import { Duplicates, Automation, Plugins, Photos, Media, Documents, Storage, Globe, Devices, Transfers, Sync, Backup, Backups, Copies, Health, Shares, Settings, Terminal, Setup, Login, loadPagesWhenIdle } from './pages/lazy'
+import { Duplicates, Automation, Plugins, Photos, Media, Documents, Storage, Globe, Devices, Transfers, Sync, Backup, Backups, Copies, Health, Shares, History, Settings, Terminal, Setup, Login, loadPagesWhenIdle } from './pages/lazy'
 import { ShareInbox } from './components/ShareInbox'
 import { ScanInbox } from './components/ScanInbox'
 import { UpdateBanner } from './components/Updates'
@@ -68,6 +68,7 @@ function Shell() {
         {page === 'backup' && <Backup />}
         {page === 'shares' && <Shares />}
         {page === 'transfers' && <Transfers />}
+        {page === 'history' && <History route={route} />}
         {page === 'settings' && <Settings />}
         {page === 'terminal' && <Terminal route={route} />}
         </Suspense>

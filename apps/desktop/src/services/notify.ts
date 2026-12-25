@@ -1,6 +1,6 @@
 /**
  * System notifications: a finished or failed transfer, a device asking to
- * pair, a device that went offline, while the HearthDrive window is not in front.
+ * pair, a device that went offline, a comment, while the HearthDrive window is not in front.
  */
 import { api, isTauri, type Job } from './api'
 import { subscribe } from './events'
@@ -90,6 +90,9 @@ export function startNotifications(): () => void {
         break
       case 'pairing.requested':
         void show('A device asks to pair', `${e.name} wants to join. Open Devices to compare fingerprints and approve it.`)
+        break
+      case 'comment.added':
+        void show(`${e.author} commented`, `On ${e.path.split('/').pop()}`)
         break
       case 'device.changed':
         void remember()

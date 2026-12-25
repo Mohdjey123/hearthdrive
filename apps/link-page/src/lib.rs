@@ -16,7 +16,8 @@
 //! Each request is one bidirectional stream. The page writes a 4-byte
 //! big-endian length and a JSON request, then finishes its side. The
 //! computer answers with a length and a JSON header; for a download the
-//! file's bytes follow until the stream ends.
+//! file's bytes follow until the stream ends. Review links have more to ask
+//! (pieces of a video, comments): the page writes those requests itself.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -104,6 +105,30 @@ async fn request(inner: &Inner, mut body: Value) -> Result<(Value, iroh::endpoin
     Ok((header, recv))
 }
 
+/// Hands what follows a header to `sink`, piece by piece (a `Uint8Array`).
+/// When `sink` returns a promise it is awaited before more is read, so a
+/// slow disk slows the download instead of filling memory.
+async fn pump(mut recv: iroh::endpoint::RecvStream, sink: &js_sys::Function, expected: u64) -> Result<(), JsValue> {
+    let mut got = 0u64;
+    while let Some(bytes) =
+        recv.read_chunk(CHUNK).await.map_err(|e| err(format!("The connection to the computer was lost ({e})")))?
+    {
+        got += bytes.len() as u64;
+        let ret = sink.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes.as_ref()))?;
+        if let Ok(promise) = ret.dyn_into::<js_sys::Promise>() {
+            JsFuture::from(promise).await?;
+        }
+    }
+    if got != expected {
+        return Err(err("The download stopped before the end. Try again."));
+    }
+    Ok(())
+}
+
+fn object(body: &str) -> Result<Value, JsValue> {
+    serde_json::from_str(body).ok().filter(Value::is_object).ok_or_else(|| err("Not a request"))
+}
+
 #[wasm_bindgen]
 impl Link {
     /// Connects to the computer named in the link's `#` part.
@@ -133,37 +158,43 @@ impl Link {
         })
     }
 
-    /// Downloads from `offset`, handing each piece (a `Uint8Array`) to
-    /// `sink`. When `sink` returns a promise it is awaited before more is
-    /// read, so a slow disk slows the download instead of filling memory.
+    /// Sends a request (JSON) and resolves to the computer's JSON answer.
+    pub fn ask(&self, body: String) -> js_sys::Promise {
+        let inner = self.inner.clone();
+        future_to_promise(async move {
+            let (header, _) = request(&inner, object(&body)?).await.map_err(err)?;
+            Ok(JsValue::from_str(&header.to_string()))
+        })
+    }
+
+    /// Sends a request (JSON) whose answer is followed by bytes, which go to
+    /// `sink`; `begun` is called when the answer arrives. Resolves to the
+    /// JSON header (`ok: false` when refused).
+    pub fn fetch(&self, body: String, sink: js_sys::Function, begun: js_sys::Function) -> js_sys::Promise {
+        let inner = self.inner.clone();
+        future_to_promise(async move {
+            let (header, recv) = request(&inner, object(&body)?).await.map_err(err)?;
+            if header["ok"] == json!(true) {
+                begun.call0(&JsValue::NULL)?;
+                pump(recv, &sink, header["length"].as_u64().unwrap_or(0)).await?;
+            }
+            Ok(JsValue::from_str(&header.to_string()))
+        })
+    }
+
+    /// Downloads from `offset`, handing the bytes to `sink` (see `pump`).
     /// Resolves to the JSON header (`ok: false` when refused).
     pub fn download(&self, password: Option<String>, offset: f64, sink: js_sys::Function) -> js_sys::Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
             let offset = offset.max(0.0) as u64;
-            let (header, mut recv) =
+            let (header, recv) =
                 request(&inner, json!({ "op": "get", "password": password, "offset": offset })).await.map_err(err)?;
             if header["ok"] != json!(true) {
                 return Ok(JsValue::from_str(&header.to_string()));
             }
             let expected = header["size"].as_u64().unwrap_or(0).saturating_sub(offset);
-            let mut got = 0u64;
-            loop {
-                let chunk = recv
-                    .read_chunk(CHUNK)
-                    .await
-                    .map_err(|e| err(format!("The connection to the computer was lost ({e})")))?;
-                let Some(bytes) = chunk else { break };
-                got += bytes.len() as u64;
-                let array = js_sys::Uint8Array::from(bytes.as_ref());
-                let ret = sink.call1(&JsValue::NULL, &array)?;
-                if let Ok(promise) = ret.dyn_into::<js_sys::Promise>() {
-                    JsFuture::from(promise).await?;
-                }
-            }
-            if got != expected {
-                return Err(err("The download stopped before the end. Try again."));
-            }
+            pump(recv, &sink, expected).await?;
             Ok(JsValue::from_str(&header.to_string()))
         })
     }

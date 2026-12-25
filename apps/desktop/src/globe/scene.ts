@@ -15,6 +15,8 @@ export interface GlobeNode {
   main: boolean
   lat: number
   lon: number
+  /** At the spot of another device, whose light stands for both. */
+  shares: boolean
   live: boolean
   /** Bytes per second from this device to the main one, and to it. */
   receiving: number
@@ -266,7 +268,14 @@ export class Globe {
       }
       const wasLive = node.data.live
       node.data = data
-      if (!data.main && main && (!node.arc || moved || !node.at.equals(at))) {
+      // No line to a device in the same place.
+      const apart = !data.main && !!main && (data.lat !== main.lat || data.lon !== main.lon)
+      if (node.arc && !apart) {
+        this.world.remove(node.arc.mesh)
+        node.arc.dispose()
+        node.arc = null
+      }
+      if (apart && (!node.arc || moved || !node.at.equals(at))) {
         if (node.arc) {
           this.world.remove(node.arc.mesh)
           node.arc.dispose()
@@ -279,6 +288,7 @@ export class Globe {
       }
       node.at.copy(at)
       node.mesh.position.copy(at)
+      node.mesh.visible = !data.shares
     }
     if (first) this.recenter(true)
   }
@@ -399,7 +409,7 @@ export class Globe {
     }
     this.move(dt)
     for (const node of this.nodes.values()) this.light(node, dt)
-    const lit = [...this.nodes.values()].slice(0, LAMPS)
+    const lit = [...this.nodes.values()].filter((n) => !n.data.shares).slice(0, LAMPS)
     ;(this.earth.material.uniforms.lamps.value as Vector4[]).forEach((lamp, i) => {
       const n = lit[i]
       if (n) lamp.set(n.at.x, n.at.y, n.at.z, n.mesh.material.uniforms.live.value * (n.data.main ? 1.5 : 1))

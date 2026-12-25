@@ -13,14 +13,19 @@
 //! Each request is one bidirectional stream: a 4-byte big-endian length and
 //! a JSON [`Req`], then the stream's end. The answer is a length and a JSON
 //! header; for `get` the file's bytes follow until the stream ends.
+//!
+//! A review link ([`crate::review`]) answers more: pieces of its video,
+//! previews and comments.
 
+use crate::review;
 use crate::state::SharedState;
 use nexus_common::time::now_ms;
+use nexus_common::types::FileEntry;
 use nexus_database::Share;
 use nexus_network::{Connection, RecvStream, SendStream};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,13 +40,16 @@ pub const NEVER: i64 = 253_402_300_799_000;
 /// The page links open unless another is set in Settings.
 pub const DEFAULT_PAGE: &str = "https://mohdjey123.github.io/hearthdrive/link/";
 
-const MAX_REQUEST: usize = 8 * 1024;
+/// Room for the longest comment.
+const MAX_REQUEST: usize = 48 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// A download whose recipient stops reading is given up after this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 const BUF: usize = 256 * 1024;
 /// Downloads served at once, over every link.
 const MAX_DOWNLOADS: usize = 8;
+/// Pieces, previews and files being viewed through review links at once.
+const MAX_VIEWS: usize = 24;
 /// Wrong passwords allowed per link in [`PASSWORD_WINDOW`].
 const MAX_WRONG: u32 = 10;
 const PASSWORD_WINDOW: Duration = Duration::from_secs(600);
@@ -74,16 +82,34 @@ struct Req {
     password: Option<String>,
     #[serde(default)]
     offset: u64,
+    /// Only this many bytes.
+    #[serde(default)]
+    length: Option<u64>,
+    /// Review links: to show the file on the page, not to keep it.
+    #[serde(default)]
+    view: bool,
+    /// Review links: the quality and number of a piece of the video.
+    #[serde(default)]
+    v: u32,
+    #[serde(default)]
+    n: u32,
+    /// Review links: the key a guest is known by.
+    #[serde(default)]
+    guest: String,
+    #[serde(flatten)]
+    written: review::Written,
 }
 
 /// Why a request was refused: a code for the page and words for people.
-struct Refusal(&'static str, &'static str);
+pub(crate) struct Refusal(pub &'static str, pub &'static str);
 
 const NOT_FOUND: Refusal = Refusal("not_found", "This link does not work. It may have been taken down, or it is not complete.");
 
 /// What a request may download.
 struct Ready {
     share: Share,
+    /// The file, unless it is a folder's zip.
+    file: Option<FileEntry>,
     path: PathBuf,
     size: u64,
     mime: String,
@@ -93,6 +119,15 @@ fn downloads() -> &'static Arc<Semaphore> {
     static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_DOWNLOADS)))
 }
+
+fn views() -> &'static Arc<Semaphore> {
+    static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_VIEWS)))
+}
+
+/// Passwords found right on one connection, so that not every piece of a
+/// video costs a slow check. Kept as hashes, with the link's own.
+type Known = Arc<Mutex<HashSet<blake3::Hash>>>;
 
 /// Wrong passwords per link: (count, since).
 fn wrong_passwords() -> &'static Mutex<HashMap<String, (u32, Instant)>> {
@@ -112,7 +147,7 @@ fn note_wrong(id: &str) {
     entry.0 += 1;
 }
 
-async fn check(s: &SharedState, req: &Req) -> Result<Ready, Refusal> {
+async fn check(s: &SharedState, req: &Req, known: &Known) -> Result<Ready, Refusal> {
     let share = s.db.get_share(&req.link).await.map_err(|_| NOT_FOUND)?;
     // `blake3::Hash` compares in constant time.
     let token_ok = share
@@ -137,20 +172,24 @@ async fn check(s: &SharedState, req: &Req) -> Result<Ready, Refusal> {
         if given.is_empty() {
             return Err(Refusal("password", "This link needs a password."));
         }
-        if too_many_wrong(&share.id) {
-            return Err(Refusal("too_many", "Too many wrong passwords. Try again in a few minutes."));
-        }
-        let (hash, given) = (hash.clone(), given.to_string());
-        let ok = tokio::task::spawn_blocking(move || nexus_security::verify_password(&given, &hash)).await.unwrap_or(false);
-        if !ok {
-            note_wrong(&share.id);
-            return Err(Refusal("wrong_password", "That password is not right."));
+        let mark = blake3::hash(format!("{}\0{hash}\0{given}", share.id).as_bytes());
+        if !known.lock().unwrap_or_else(|e| e.into_inner()).contains(&mark) {
+            if too_many_wrong(&share.id) {
+                return Err(Refusal("too_many", "Too many wrong passwords. Try again in a few minutes."));
+            }
+            let (hash, given) = (hash.clone(), given.to_string());
+            let ok = tokio::task::spawn_blocking(move || nexus_security::verify_password(&given, &hash)).await.unwrap_or(false);
+            if !ok {
+                note_wrong(&share.id);
+                return Err(Refusal("wrong_password", "That password is not right."));
+            }
+            known.lock().unwrap_or_else(|e| e.into_inner()).insert(mark);
         }
     }
 
     let gone = Refusal("gone", "The shared file is no longer on this computer.");
-    let (path, mime) = match &share.local_path {
-        Some(p) => (PathBuf::from(p), "application/zip".to_string()),
+    let (path, mime, file) = match &share.local_path {
+        Some(p) => (PathBuf::from(p), "application/zip".to_string(), None),
         None => {
             let file = s.db.get_file(&share.file_id).await.map_err(|_| gone)?;
             let root = s.db.get_root(&file.root_id).await.map_err(|_| Refusal("gone", "The shared file is no longer on this computer."))?;
@@ -158,14 +197,14 @@ async fn check(s: &SharedState, req: &Req) -> Result<Ready, Refusal> {
                 .ensure_online(&root)
                 .map_err(|_| Refusal("offline", "The drive with this file is not connected to the computer right now."))?;
             let path = s.storage.resolve(&root, &file.relative_path).map_err(|_| Refusal("gone", "The shared file is no longer on this computer."))?;
-            (path, file.mime_type.unwrap_or_else(|| "application/octet-stream".into()))
+            (path, file.mime_type.clone().unwrap_or_else(|| "application/octet-stream".into()), Some(file))
         }
     };
     let meta = tokio::fs::metadata(&path).await.map_err(|_| Refusal("gone", "The shared file is no longer on this computer."))?;
     if !meta.is_file() {
         return Err(Refusal("gone", "The shared file is no longer on this computer."));
     }
-    Ok(Ready { size: meta.len(), share, path, mime })
+    Ok(Ready { size: meta.len(), share, file, path, mime })
 }
 
 async fn read_request(recv: &mut RecvStream) -> Option<Req> {
@@ -194,13 +233,73 @@ fn refused(r: Refusal) -> Value {
     json!({ "ok": false, "error": r.0, "message": r.1 })
 }
 
-async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream) {
+async fn refuse(send: &mut SendStream, r: Refusal) {
+    let _ = write_header(send, &refused(r)).await;
+    let _ = send.finish();
+}
+
+/// A header saying how many bytes follow, and those bytes.
+async fn write_bytes(send: &mut SendStream, bytes: &[u8]) {
+    if write_header(send, &json!({ "ok": true, "length": bytes.len() })).await
+        && tokio::time::timeout(STALL_TIMEOUT, send.write_all(bytes)).await.is_ok_and(|r| r.is_ok())
+    {
+        let _ = send.finish();
+        let _ = tokio::time::timeout(STALL_TIMEOUT, send.stopped()).await;
+    }
+}
+
+/// What only review links answer.
+async fn serve_review(s: &SharedState, send: &mut SendStream, req: &Req, ready: &Ready, file: &FileEntry) {
+    let busy = Refusal("busy", "The computer is busy sending to others. Try again shortly.");
+    let done = match req.op.as_str() {
+        "piece" => {
+            let Ok(_slot) = views().clone().try_acquire_owned() else { return refuse(send, busy).await };
+            let made = match crate::video::piece(s, file, req.v, req.n).await {
+                Ok(path) => tokio::fs::read(path).await.ok(),
+                Err(e) => {
+                    tracing::debug!(link = %ready.share.id, error = %e, "could not make a piece of a video");
+                    None
+                }
+            };
+            match made {
+                Some(bytes) => return write_bytes(send, &bytes).await,
+                None => Err(Refusal("failed", "The computer could not prepare this part of the video.")),
+            }
+        }
+        "preview" => {
+            let Ok(_slot) = views().clone().try_acquire_owned() else { return refuse(send, busy).await };
+            match review::preview(s, file, &ready.path).await {
+                Some(path) => match tokio::fs::read(path).await {
+                    Ok(bytes) => return write_bytes(send, &bytes).await,
+                    Err(_) => Err(Refusal("failed", "The computer could not draw this picture.")),
+                },
+                None => Err(Refusal("failed", "The computer could not draw this picture.")),
+            }
+        }
+        "comments" => match review::comments(s, &ready.share, &req.guest).await {
+            Ok(list) => return write_bytes(send, list.to_string().as_bytes()).await,
+            Err(r) => Err(r),
+        },
+        "comment" => review::add(s, &ready.share, file, &req.guest, &req.written).await,
+        "uncomment" => review::delete(s, &ready.share, &req.guest, &req.written).await,
+        _ => Err(Refusal("bad_request", "The page sent something this computer does not understand.")),
+    };
+    match done {
+        Ok(()) => {
+            let _ = write_header(send, &json!({ "ok": true })).await;
+            let _ = send.finish();
+        }
+        Err(r) => refuse(send, r).await,
+    }
+}
+
+async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream, known: Known) {
     let Some(req) = read_request(&mut recv).await else {
         let _ = write_header(&mut send, &refused(Refusal("bad_request", "The page sent something this computer does not understand."))).await;
         let _ = send.finish();
         return;
     };
-    let ready = match check(&s, &req).await {
+    let ready = match check(&s, &req, &known).await {
         Ok(r) => r,
         Err(r) => {
             let _ = write_header(&mut send, &refused(r)).await;
@@ -208,7 +307,13 @@ async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream
             return;
         }
     };
-    let header = json!({
+    let reviewed = ready.file.as_ref().filter(|_| ready.share.review);
+    if let Some(file) = reviewed
+        && !matches!(req.op.as_str(), "info" | "get")
+    {
+        return serve_review(&s, &mut send, &req, &ready, file).await;
+    }
+    let mut header = json!({
         "ok": true,
         "name": ready.share.name,
         "size": ready.size,
@@ -218,6 +323,9 @@ async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream
     });
     match req.op.as_str() {
         "info" => {
+            if let Some(file) = reviewed {
+                header["review"] = review::describe(&s, &ready.share, file).await;
+            }
             let _ = write_header(&mut send, &header).await;
             let _ = send.finish();
         }
@@ -227,7 +335,19 @@ async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream
                 let _ = send.finish();
                 return;
             }
-            let Ok(_slot) = downloads().clone().try_acquire_owned() else {
+            let viewing = req.view && reviewed.is_some();
+            if let Some(file) = reviewed
+                && !ready.share.can_download
+                && !(viewing && review::shown_whole(file))
+            {
+                return refuse(&mut send, Refusal("view_only", "This link is for viewing only: the original cannot be downloaded with it.")).await;
+            }
+            // Parts only for showing the file: a download is always to its end,
+            // which is what counts it.
+            let length = (ready.size - req.offset).min(req.length.filter(|_| viewing).unwrap_or(u64::MAX));
+            header["length"] = json!(length);
+            let slots = if viewing { views() } else { downloads() };
+            let Ok(_slot) = slots.clone().try_acquire_owned() else {
                 let _ = write_header(&mut send, &refused(Refusal("busy", "The computer is busy with other downloads. Try again shortly."))).await;
                 let _ = send.finish();
                 return;
@@ -235,11 +355,14 @@ async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream
             if !write_header(&mut send, &header).await {
                 return;
             }
-            match stream_file(&mut send, &ready, req.offset).await {
+            match stream_file(&mut send, &ready, req.offset, length).await {
                 Ok(()) => {
                     let _ = send.finish();
                     let _ = send.stopped().await;
-                    if let Err(e) = s.db.count_share_download(&ready.share.id).await {
+                    // Only one that reached the end is a download.
+                    if !viewing
+                        && req.offset + length == ready.size
+                        && let Err(e) = s.db.count_share_download(&ready.share.id).await {
                         tracing::warn!(error = %e, "could not count a link download");
                     }
                 }
@@ -256,11 +379,11 @@ async fn serve_stream(s: SharedState, mut send: SendStream, mut recv: RecvStream
     }
 }
 
-async fn stream_file(send: &mut SendStream, ready: &Ready, offset: u64) -> std::io::Result<()> {
+async fn stream_file(send: &mut SendStream, ready: &Ready, offset: u64, length: u64) -> std::io::Result<()> {
     let mut file = tokio::fs::File::open(&ready.path).await?;
     file.seek(std::io::SeekFrom::Start(offset)).await?;
     // Only the size announced: a file growing meanwhile is cut there.
-    let mut left = ready.size - offset;
+    let mut left = length;
     let mut buf = vec![0u8; BUF];
     while left > 0 {
         let want = left.min(BUF as u64) as usize;
@@ -282,11 +405,12 @@ async fn stream_file(send: &mut SendStream, ready: &Ready, offset: u64) -> std::
 pub async fn serve(s: SharedState, conn: Connection) {
     s.net.p2p.track(&conn);
     let mut enabled = s.net.watch_enabled();
+    let known = Known::default();
     loop {
         tokio::select! {
             stream = conn.accept_bi() => {
                 let Ok((send, recv)) = stream else { break };
-                tokio::spawn(serve_stream(s.clone(), send, recv));
+                tokio::spawn(serve_stream(s.clone(), send, recv, known.clone()));
             }
             _ = enabled.wait_for(|on| !*on) => {
                 conn.close(1u32.into(), b"remote access is off");

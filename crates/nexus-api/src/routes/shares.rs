@@ -10,6 +10,9 @@
 //! folder, which is shared as one zip file. Send passwords are never stored
 //! here: they are turned into a key that only the service keeps. A link
 //! from this PC keeps an Argon2id hash of its password.
+//!
+//! A link from this PC to a file can be for review ([`crate::review`]):
+//! people watch or view it and comment, without an account.
 
 use super::audit;
 use super::files::tree_of;
@@ -25,7 +28,7 @@ use axum::http::StatusCode;
 use nexus_common::time::now_ms;
 use nexus_common::types::{FileEntry, Role};
 use nexus_common::{Code, NexusError, Result};
-use nexus_database::{NewShare, Share};
+use nexus_database::{NewReview, NewShare, Share};
 use nexus_security::Action;
 use nexus_storage::paths;
 use serde::{Deserialize, Serialize};
@@ -76,6 +79,8 @@ pub struct ShareView {
     share: Share,
     bytes_done: Option<u64>,
     bytes_total: Option<u64>,
+    /// Comments that came through a review link.
+    comments: i64,
 }
 
 pub async fn list(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Json<Vec<ShareView>>> {
@@ -83,6 +88,7 @@ pub async fn list(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Jso
     s.db.expire_shares().await?;
     let key = user.owner_key();
     let shares = s.db.list_shares(if sees_all(&user) { None } else { Some(&key) }).await?;
+    let mut counts = s.db.review_comment_counts().await?;
     let views = shares
         .into_iter()
         .filter(|sh| user.sees_root(&sh.root_id))
@@ -91,7 +97,7 @@ pub async fn list(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Jso
                 .then(|| share.job_id.as_deref().and_then(|j| s.jobs.find(j)))
                 .flatten()
                 .map(|job| job.progress());
-            ShareView { share, bytes_done: progress.map(|p| p.0), bytes_total: progress.map(|p| p.1) }
+            ShareView { comments: counts.remove(&share.id).unwrap_or(0), share, bytes_done: progress.map(|p| p.0), bytes_total: progress.map(|p| p.1) }
         })
         .collect();
     Ok(Json(views))
@@ -109,10 +115,14 @@ pub struct Services {
     /// Why links from this PC cannot work right now.
     pc_problem: Option<&'static str>,
     /// Downloads go through the public relays, which hold each computer to
-    /// about 1 Mbit/s (measured: ~125 KB/s), rather than the owner's own.
+    /// 0.4 to 1 Mbit/s (measured: 48 to 125 KB/s), rather than the owner's own.
     pc_public_relay: bool,
     /// Whether the caller may change the services.
     can_configure: bool,
+    /// Links for review can be made here (since 1.2), and videos watched
+    /// through them in smaller versions.
+    review: bool,
+    ffmpeg: bool,
 }
 
 /// `GET /shares/services`: the link services and what they allow.
@@ -132,6 +142,8 @@ pub async fn services(State(s): State<SharedState>, user: AuthUser) -> ApiResult
         pc_problem: pc_problem(&s),
         pc_public_relay: *s.net.p2p.relay_choice() == nexus_network::RelayChoice::Default,
         can_configure: user.require(Action::ManageStorage).is_ok() && user.require_person().is_ok(),
+        review: true,
+        ffmpeg: crate::video::ffmpeg().is_some(),
     }))
 }
 
@@ -189,6 +201,19 @@ pub struct NewLink {
     downloads: Option<u32>,
     #[serde(default)]
     password: Option<String>,
+    /// A link for watching or viewing the file and commenting on it.
+    #[serde(default)]
+    review: Option<ReviewBody>,
+}
+
+#[derive(Deserialize)]
+pub struct ReviewBody {
+    /// Offer the original as a download too.
+    #[serde(default)]
+    download: bool,
+    /// Show the comments already on the file.
+    #[serde(default)]
+    earlier_comments: bool,
 }
 
 /// `POST /shares`: makes a link to a file or folder. A link from this PC to a
@@ -211,6 +236,9 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
         "tempsh" => return Err(NexusError::invalid("temp.sh links are no longer offered. Share from this PC or with Send.").into()),
         _ => return Err(NexusError::invalid("Choose a link from this PC or Send").into()),
     };
+    if req.review.is_some() && (!pc || file.is_dir) {
+        return Err(NexusError::invalid("Review links are for one file, from this computer").into());
+    }
     let password = req.password.filter(|p| !p.is_empty());
     if password.as_ref().is_some_and(|p| p.len() > 256) {
         return Err(NexusError::invalid("The password is too long").into());
@@ -223,7 +251,7 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
             0 => links::NEVER,
             secs => now_ms() + secs.clamp(60, 10 * 365 * 86_400) as i64 * 1000,
         };
-        (page_url(&s).await, expires_at, 0, req.downloads.map(|n| n.clamp(1, 10_000)))
+        (page_url(&s).await, expires_at, 0, req.downloads.filter(|_| req.review.is_none()).map(|n| n.clamp(1, 10_000)))
     } else {
         let url = send_url(&s).await;
         let limits = share::send_limits(&url).await?;
@@ -276,6 +304,7 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
             job_id: job.as_ref().map(|j| j.id.as_str()),
             owner_key: &user.owner_key(),
             created_by: &user.username,
+            review: req.review.as_ref().map(|r| NewReview { can_download: r.download, earlier_comments: r.earlier_comments }),
         })
         .await?;
 
@@ -291,7 +320,7 @@ pub async fn create(State(s): State<SharedState>, user: AuthUser, Json(req): Jso
         // A file from this PC: the link works now.
         let url = pc_url.expect("a link from this PC has its address");
         s.db.share_ready(&record.id, &url, None, None, file.size).await?;
-        audit(&s, &user, "share.created", Some(&format!("{} from this PC", record.name))).await;
+        audit(&s, &user, "share.created", Some(&format!("{} from this PC{}", record.name, if record.review { ", for review" } else { "" }))).await;
         return Ok((StatusCode::CREATED, Json(s.db.get_share(&record.id).await?)));
     };
 

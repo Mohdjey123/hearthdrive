@@ -21,6 +21,7 @@ export type NexusEvent =
   | { type: 'snapshots.updated'; id: string }
   | { type: 'updates.changed' }
   | { type: 'health.updated' }
+  | { type: 'comment.added'; root_id: string; path: string; file_id: string; author: string }
 
 type Handler = (event: NexusEvent) => void
 type StatusHandler = (connected: boolean) => void

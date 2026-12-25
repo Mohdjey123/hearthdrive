@@ -11,6 +11,7 @@ pub mod events;
 pub mod files;
 pub mod folder_zip;
 pub mod health;
+pub mod history;
 pub mod introductions;
 pub mod network;
 pub mod sealed;
@@ -38,7 +39,13 @@ use crate::state::AppState;
 pub(crate) async fn audit(state: &AppState, user: &AuthUser, action: &str, resource: Option<&str>) {
     if let Err(e) = state
         .db
-        .log_activity(action, resource, user.user_id.as_deref(), Some(user.device_id.as_deref().unwrap_or(&state.node.device_id)))
+        .log_activity_by(
+            action,
+            resource,
+            user.user_id.as_deref(),
+            Some(user.device_id.as_deref().unwrap_or(&state.node.device_id)),
+            user.device_id.is_some().then_some(user.username.as_str()),
+        )
         .await
     {
         tracing::warn!(error = %e, "could not write activity log");

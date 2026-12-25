@@ -310,7 +310,12 @@ function ComputerOverview() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Panel className="lg:col-span-3" title="Activity" padded={false}>
+        <Panel
+          className="lg:col-span-3"
+          title="Activity"
+          padded={false}
+          actions={<Button size="sm" variant="ghost" onClick={() => navigate('history')}>All devices</Button>}
+        >
           {activity.data?.length ? (
             <ul className="divide-y divide-line">
               {activity.data.map((a) => (

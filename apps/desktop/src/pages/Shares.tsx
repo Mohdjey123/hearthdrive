@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, FolderOpen, Link2, Lock, Monitor, Pencil, Settings2, Share2, ShieldAlert, ShieldCheck, Trash2, User, Users } from 'lucide-react'
-import { api, fileApi, isMobile, peerPrefix, thisDevice, type SharedFolder, type ShareLink } from '../services/api'
+import { Copy, FolderOpen, Link2, Lock, MessageSquare, Monitor, Pencil, Settings2, Share2, ShieldAlert, ShieldCheck, Trash2, User, Users } from 'lucide-react'
+import { api, fileApi, isMobile, peerPrefix, thisDevice, type FileEntry, type SharedFolder, type ShareLink } from '../services/api'
 import { navigate } from '../hooks/useRoute'
 import { useRole, useSession } from '../stores/session'
 import { AccessBadge, ACCESS, ShareFolderDialog } from '../components/FolderSharing'
@@ -9,6 +9,7 @@ import { UploadLinksSection } from '../components/UploadLinks'
 import { useResource } from '../hooks/useResource'
 import { formatBytes, formatRelative } from '../lib/format'
 import { copyText } from '../components/Pairing'
+import { FilePreview } from '../components/FilePreview'
 import { hostOf, neverExpires, passOn } from '../components/ShareDialog'
 import { toast, toastError } from '../components/Toasts'
 import { ErrorText } from '../components/ErrorText'
@@ -32,7 +33,8 @@ function StatusBadge({ link }: { link: ShareLink }) {
 function describe(link: ShareLink) {
   const parts: string[] = []
   if (link.status === 'active') parts.push(neverExpires(link) ? 'until taken down' : `expires ${formatRelative(link.expires_at)}`)
-  if (link.provider !== 'tempsh' && link.status !== 'failed') {
+  if (link.review) parts.push(link.comments ? `${link.comments} comment${link.comments === 1 ? '' : 's'} through it` : 'no comments yet')
+  if (link.provider !== 'tempsh' && link.status !== 'failed' && (!link.review || link.can_download)) {
     if (link.downloads != null) parts.push(`${link.downloaded} of ${link.downloads} download${link.downloads === 1 ? '' : 's'}`)
     else if (link.downloaded) parts.push(`${link.downloaded} download${link.downloaded === 1 ? '' : 's'}`)
   }
@@ -46,7 +48,7 @@ function describe(link: ShareLink) {
   return parts.join(' · ')
 }
 
-function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) {
+function LinkRow({ link, onOpen, onRemove }: { link: ShareLink; onOpen: () => void; onRemove: () => void }) {
   const pct = link.bytes_total ? (link.bytes_done ?? 0) / link.bytes_total : 0
   const Icon = link.provider === 'pc' ? Monitor : link.provider === 'send' ? ShieldCheck : ShieldAlert
   return (
@@ -57,6 +59,7 @@ function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) 
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{link.name}</span>
             <StatusBadge link={link} />
+            {link.review && <Badge tone="accent">Review</Badge>}
             {link.has_password && <Lock className="size-3.5 shrink-0 text-subtle" aria-label="Password" />}
           </div>
           <div className="mt-0.5 text-[12px] text-subtle">{describe(link)}</div>
@@ -64,6 +67,7 @@ function LinkRow({ link, onRemove }: { link: ShareLink; onRemove: () => void }) 
           {link.status === 'failed' && link.error && <div className="mt-1 text-[12px] text-danger"><ErrorText text={link.error} /></div>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {link.review && <IconButton label="Open the file and its comments" onClick={onOpen}><MessageSquare className="size-4" /></IconButton>}
           {link.status === 'active' && link.url && (
             <>
               {isMobile() && typeof navigator.share === 'function' ? (
@@ -90,6 +94,7 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
   const [error, setError] = useState<Error | null>(null)
   const [removing, setRemoving] = useState<ShareLink | null>(null)
   const [busy, setBusy] = useState(false)
+  const [opened, setOpened] = useState<FileEntry | null>(null)
 
   const load = useCallback(
     (check = false) =>
@@ -136,9 +141,10 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
         )
       ) : (
         <ul className="divide-y divide-line rounded-lg border border-line bg-panel">
-          {links!.map((l) => <LinkRow key={l.id} link={l} onRemove={() => setRemoving(l)} />)}
+          {links!.map((l) => <LinkRow key={l.id} link={l} onOpen={() => void fapi.file(l.file_id).then(setOpened).catch(toastError)} onRemove={() => setRemoving(l)} />)}
         </ul>
       )}
+      <FilePreview file={opened} siblings={[]} onNavigate={setOpened} onClose={() => { setOpened(null); void load() }} prefix={source.id ? peerPrefix(source.id) : ''} comments />
       <Modal
         open={!!removing}
         onClose={() => setRemoving(null)}
@@ -152,7 +158,9 @@ function SourceLinks({ source, showName }: { source: Source; showName: boolean }
           </>
         }
       >
-        {removing?.status === 'active' && removing.provider === 'pc' ? (
+        {removing?.status === 'active' && removing.review ? (
+          <p>The link stops working at once. <span className="font-medium">{removing.name}</span> and the comments on it stay here.</p>
+        ) : removing?.status === 'active' && removing.provider === 'pc' ? (
           <p>The link stops working at once and <span className="font-medium">{removing.name}</span> can no longer be downloaded with it. Your own copy stays where it is.</p>
         ) : removing?.status === 'active' && removing.provider === 'send' ? (
           <p>The file is deleted from {hostOf(removing.service)} and <span className="font-medium">{removing.name}</span> can no longer be downloaded. Your own copy stays where it is.</p>
@@ -325,7 +333,7 @@ function ServiceSettings() {
         <div className="space-y-5">
           <div className="space-y-2">
             <Field
-              label="Download page for links from this computer"
+              label="Page for links from this computer"
               hint="The page a link opens. It only runs the download in the browser: files never pass through it, and the key after the # is never sent to it."
             >
               <Input value={page} onChange={(e) => setPage(e.target.value)} placeholder={data.default_page_url} />

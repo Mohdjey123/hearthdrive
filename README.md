@@ -49,7 +49,9 @@ The screenshots show demo devices with sample files.
 - Your devices show up in File Explorer, and files download when you open them, like OneDrive
 - Android app: browse your computers, back up photos, send files from the Share menu
 - Share links served straight from your computer, or an encrypted upload through Send for when it's off
-- Accounts with roles, per-person and per-device limits, shared folders, two-step sign-in and passkeys
+- Review links: people watch a video or view a file in their browser and comment on it, without an account
+- Accounts with roles, per-person and per-device limits, shared folders, private comments, passkeys, and two-step sign-in you can require of everyone
+- One searchable history of what happened on all your devices, to save as a spreadsheet
 - A photo timeline with a map, music and films that resume on any device, search inside PDFs and Office files
 - Rules that sort files for you, a duplicate finder, encrypted folders and plugins
 - WebDAV and S3, so rclone and backup programs can use it too

@@ -2,6 +2,8 @@
 //!
 //! - **Two-step sign-in**: after the password, a six-digit code from an
 //!   authenticator app (TOTP) or one of ten one-time recovery codes.
+//!   Owners and administrators can require it: then a password alone signs
+//!   nobody in, and whoever has not set it up does so on the way in.
 //! - **Passkeys**: signing in with Windows Hello, a phone or a security key
 //!   instead of a password. They count as both steps.
 //! - **Sessions**: where someone is signed in, and ending those sessions.
@@ -37,6 +39,11 @@ const SESSION_DAYS: i64 = 30;
 /// How long the code step may take after the password was accepted.
 const TICKET_SECS: i64 = 5 * 60;
 const TICKET_SCOPE: &str = "sign-in-code";
+/// Someone whose password was right sets up two-step sign-in, which is
+/// required here, before they are signed in.
+const SETUP_SCOPE: &str = "sign-in-setup";
+const SETUP_SECS: i64 = 15 * 60;
+const REQUIRED_SETTING: &str = "security.two_step_required";
 const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_CHALLENGES: usize = 500;
 /// Wrong codes allowed per account within ten minutes.
@@ -94,6 +101,11 @@ fn unprotect(stored: &[u8]) -> Result<Vec<u8>, NexusError> {
 
 pub(crate) async fn two_factor_on(s: &SharedState, user_id: &str) -> Result<bool, NexusError> {
     Ok(s.db.totp_state(user_id).await?.enabled_at.is_some())
+}
+
+/// Whether everyone who signs in here must use two-step sign-in.
+pub(crate) async fn two_step_required(s: &SharedState) -> Result<bool, NexusError> {
+    Ok(s.db.get_setting(REQUIRED_SETTING).await?.as_deref() == Some("1"))
 }
 
 /// How a code was accepted.
@@ -218,6 +230,8 @@ fn locked() -> NexusError {
 pub enum LoginReply {
     Session(SessionResponse),
     Code { two_factor: bool, ticket: String },
+    /// Two-step sign-in is required here and has to be set up first.
+    SetUp { setup_two_factor: bool, ticket: String },
 }
 
 /// Called by `/auth/login` once the password is right.
@@ -229,6 +243,10 @@ pub(crate) async fn after_password(s: &SharedState, user: User, headers: &Header
     if two_factor_on(s, &user.id).await? {
         let ticket = format!("{}:{}", user.id, s.tickets.issue(TICKET_SCOPE, &user.id, TICKET_SECS));
         return Ok(LoginReply::Code { two_factor: true, ticket });
+    }
+    if two_step_required(s).await? {
+        let ticket = format!("{}:{}", user.id, s.tickets.issue(SETUP_SCOPE, &user.id, SETUP_SECS));
+        return Ok(LoginReply::SetUp { setup_two_factor: true, ticket });
     }
     audit(s, &signing_in(&user), "auth.login", None).await;
     Ok(LoginReply::Session(issue_session(s, user, headers, "password").await?))
@@ -273,6 +291,67 @@ pub async fn login_code(
     };
     audit(&s, &signing_in(&user), "auth.login", Some(&note)).await;
     Ok(Json(issue_session(&s, user, &headers, method).await?))
+}
+
+/// The account a setup ticket is for: still without two-step sign-in (the
+/// ticket is worth nothing afterwards) and not locked.
+async fn setting_up(s: &SharedState, ticket: &str) -> ApiResult<User> {
+    let expired = || NexusError::PermissionDenied("This sign-in took too long. Enter your password again.".into());
+    let (user_id, seal) = ticket.split_once(':').ok_or_else(expired)?;
+    if !s.tickets.verify(seal, SETUP_SCOPE, user_id) || two_factor_on(s, user_id).await? {
+        return Err(expired().into());
+    }
+    if s.db.user_locked(user_id).await? {
+        return Err(locked().into());
+    }
+    Ok(s.db.get_user(user_id).await?)
+}
+
+/// A new authenticator-app secret for someone, to be confirmed with a code.
+async fn new_secret(s: &SharedState, user: &User) -> ApiResult<Json<Value>> {
+    let secret = totp::new_secret();
+    s.db.set_totp_pending(&user.id, &protect(&secret)?).await?;
+    let node = s.db.get_device(&s.node.device_id).await?.name;
+    Ok(Json(json!({
+        "secret": totp::base32(&secret),
+        "uri": totp::uri(&secret, &format!("HearthDrive ({node})"), &user.username),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SetupTicket {
+    ticket: String,
+}
+
+/// `POST /auth/login/setup`: setting up two-step sign-in on the way in.
+pub async fn login_setup(State(s): State<SharedState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(req): Json<SetupTicket>) -> ApiResult<Json<Value>> {
+    s.throttle.check(peer.ip())?;
+    let user = setting_up(&s, &req.ticket).await?;
+    new_secret(&s, &user).await
+}
+
+#[derive(Serialize)]
+pub struct SetUpReply {
+    #[serde(flatten)]
+    session: SessionResponse,
+    recovery_codes: Vec<String>,
+}
+
+/// `POST /auth/login/setup/finish`: the first code turns it on and signs in.
+pub async fn login_setup_finish(
+    State(s): State<SharedState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<CodeRequest>,
+) -> ApiResult<Json<SetUpReply>> {
+    s.throttle.check(peer.ip())?;
+    let user = setting_up(&s, &req.ticket).await?;
+    let recovery_codes = turn_on(&s, &user.id, &req.code).await?;
+    s.throttle.clear(peer.ip());
+    let caller = signing_in(&user);
+    audit(&s, &caller, "auth.2fa.enabled", None).await;
+    audit(&s, &caller, "auth.login", Some("with a code")).await;
+    Ok(Json(SetUpReply { session: issue_session(&s, user, &headers, "password+code").await?, recovery_codes }))
 }
 
 /// The page a passkey request comes from, if passkeys can work there: the
@@ -392,6 +471,8 @@ pub struct SessionView {
 pub struct SecurityView {
     two_factor: bool,
     two_factor_since: Option<i64>,
+    /// Everyone has to use it here.
+    two_factor_required: bool,
     recovery_codes_left: i64,
     passkeys: Vec<Passkey>,
     sessions: Vec<SessionView>,
@@ -414,6 +495,7 @@ pub async fn get(State(s): State<SharedState>, user: AuthUser, headers: HeaderMa
     Ok(Json(SecurityView {
         two_factor: totp.enabled_at.is_some(),
         two_factor_since: totp.enabled_at,
+        two_factor_required: two_step_required(&s).await?,
         recovery_codes_left: s.db.recovery_codes_left(user_id).await?,
         passkeys: s.db.passkeys_of(user_id).await?,
         sessions,
@@ -441,13 +523,7 @@ pub async fn setup_two_factor(
         return Err(NexusError::Conflict("Two-step sign-in is already on".into()).into());
     }
     confirm_identity(&s, &user, peer.ip(), &req.password, None).await?;
-    let secret = totp::new_secret();
-    s.db.set_totp_pending(&user_id, &protect(&secret)?).await?;
-    let node = s.db.get_device(&s.node.device_id).await?.name;
-    Ok(Json(json!({
-        "secret": totp::base32(&secret),
-        "uri": totp::uri(&secret, &format!("HearthDrive ({node})"), &user.username),
-    })))
+    new_secret(&s, &s.db.get_user(&user_id).await?).await
 }
 
 #[derive(Deserialize)]
@@ -457,6 +533,28 @@ pub struct EnableTwoFactor {
 
 fn hashed(codes: &[String]) -> Vec<String> {
     codes.iter().map(|c| hash_token(&totp::normalize_recovery_code(c))).collect()
+}
+
+/// Turns two-step sign-in on for an account that has started setting it up,
+/// with a first code from the app. Returns its recovery codes.
+async fn turn_on(s: &SharedState, user_id: &str, code: &str) -> ApiResult<Vec<String>> {
+    s.security.code_failures.check(user_id.to_string())?;
+    let state = s.db.totp_state(user_id).await?;
+    if state.enabled_at.is_some() {
+        return Err(NexusError::Conflict("Two-step sign-in is already on".into()).into());
+    }
+    let stored = state.secret.ok_or_else(|| NexusError::invalid("Start setting up two-step sign-in again"))?;
+    let secret = unprotect(&stored)?;
+    let Some(step) = totp::verify(&secret, code, now_ms() / 1000, None) else {
+        s.security.code_failures.fail(user_id.to_string());
+        slow_down().await;
+        return Err(Code::WrongCode
+            .says("That code is not right. Check the app shows HearthDrive and that your phone sets its clock automatically.")
+            .into());
+    };
+    let codes = totp::recovery_codes();
+    s.db.enable_totp(user_id, step, &hashed(&codes)).await?;
+    Ok(codes)
 }
 
 /// `POST /auth/2fa/enable`: turns two-step sign-in on with a first code from
@@ -469,22 +567,7 @@ pub async fn enable_two_factor(
 ) -> ApiResult<Json<Value>> {
     let user_id = account(&user)?.to_string();
     s.throttle.check(peer.ip())?;
-    s.security.code_failures.check(user_id.clone())?;
-    let state = s.db.totp_state(&user_id).await?;
-    if state.enabled_at.is_some() {
-        return Err(NexusError::Conflict("Two-step sign-in is already on".into()).into());
-    }
-    let stored = state.secret.ok_or_else(|| NexusError::invalid("Start setting up two-step sign-in again"))?;
-    let secret = unprotect(&stored)?;
-    let Some(step) = totp::verify(&secret, &req.code, now_ms() / 1000, None) else {
-        s.security.code_failures.fail(user_id);
-        slow_down().await;
-        return Err(Code::WrongCode
-            .says("That code is not right. Check the app shows HearthDrive and that your phone sets its clock automatically.")
-            .into());
-    };
-    let codes = totp::recovery_codes();
-    s.db.enable_totp(&user_id, step, &hashed(&codes)).await?;
+    let codes = turn_on(&s, &user_id, &req.code).await?;
     audit(&s, &user, "auth.2fa.enabled", None).await;
     Ok(Json(json!({ "recovery_codes": codes })))
 }
@@ -501,6 +584,9 @@ pub async fn disable_two_factor(
         // Forget a setup that was never finished.
         s.db.disable_totp(&user_id).await?;
         return Ok(StatusCode::NO_CONTENT);
+    }
+    if two_step_required(&s).await? {
+        return Err(Code::TwoStepRequired.says("Everyone who signs in here must use two-step sign-in, so it cannot be turned off").into());
     }
     confirm_identity(&s, &user, peer.ip(), &req.password, req.code.as_deref()).await?;
     s.db.disable_totp(&user_id).await?;
@@ -606,6 +692,70 @@ pub async fn end_other_sessions(State(s): State<SharedState>, user: AuthUser, he
         audit(&s, &user, "auth.session.ended", Some(&format!("{ended} other session(s)"))).await;
     }
     Ok(Json(json!({ "ended": ended })))
+}
+
+/// What everyone who signs in here has to do.
+#[derive(Serialize)]
+pub struct Policy {
+    two_step_required: bool,
+    /// People who would have to set it up at their next sign-in.
+    without: Vec<String>,
+}
+
+async fn policy_now(s: &SharedState) -> Result<Policy, NexusError> {
+    let security = s.db.user_security().await?;
+    let without = s
+        .db
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|u| security.iter().any(|x| x.user_id == u.id && !x.two_factor))
+        .map(|u| u.username)
+        .collect();
+    Ok(Policy { two_step_required: two_step_required(s).await?, without })
+}
+
+/// `GET /auth/policy` (owners and administrators).
+pub async fn policy(State(s): State<SharedState>, user: AuthUser) -> ApiResult<Json<Policy>> {
+    account(&user)?;
+    user.require(Action::ManageUsers)?;
+    Ok(Json(policy_now(&s).await?))
+}
+
+#[derive(Deserialize)]
+pub struct PolicyBody {
+    two_step_required: bool,
+    password: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+/// `PUT /auth/policy`: requires two-step sign-in of everyone, or stops
+/// (password and code). Whoever is signed in with only a password is
+/// signed out, and sets it up when they come back.
+pub async fn set_policy(
+    State(s): State<SharedState>,
+    user: AuthUser,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(req): Json<PolicyBody>,
+) -> ApiResult<Json<Policy>> {
+    let user_id = account(&user)?.to_string();
+    user.require(Action::ManageUsers)?;
+    if req.two_step_required && !two_factor_on(&s, &user_id).await? {
+        return Err(NexusError::invalid("Turn on two-step sign-in for your own account first").into());
+    }
+    confirm_identity(&s, &user, peer.ip(), &req.password, req.code.as_deref()).await?;
+    if req.two_step_required != two_step_required(&s).await? {
+        s.db.set_setting(REQUIRED_SETTING, if req.two_step_required { "1" } else { "0" }).await?;
+        let (action, note) = if req.two_step_required {
+            let ended = s.db.end_one_step_sessions(None).await?;
+            ("auth.two_step_required.on", (ended > 0).then(|| format!("{ended} session(s) signed out")))
+        } else {
+            ("auth.two_step_required.off", None)
+        };
+        audit(&s, &user, action, note.as_deref()).await;
+    }
+    Ok(Json(policy_now(&s).await?))
 }
 
 #[derive(Deserialize)]

@@ -1,8 +1,9 @@
 import { useEffect, useState, type RefObject } from 'react'
-import { MessageSquare, Monitor, Trash2, User, UserPlus, Users, X } from 'lucide-react'
+import { Lock, MessageSquare, Monitor, Trash2, User, UserPlus, Users, X } from 'lucide-react'
 import {
-  api, type Device, type FileApi, type FileComment, type FileEntry, type FolderAccess, type PeopleGroup, type Person, type SharedFolder,
+  api, type CommentAudience, type Device, type FileApi, type FileComment, type FileEntry, type FolderAccess, type PeopleGroup, type Person, type SharedFolder,
 } from '../services/api'
+import { subscribe } from '../services/events'
 import { markUsed } from '../stores/menu'
 import { formatRelative } from '../lib/format'
 import { toast, toastError } from './Toasts'
@@ -225,7 +226,7 @@ function clock(ms: number) {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`
 }
 
-/** Comments on a file, for everyone who may open it. */
+/** Comments on a file, for everyone who may open it or only for some. */
 export function Comments({ file, fapi, video }: {
   file: FileEntry
   fapi: FileApi
@@ -237,17 +238,29 @@ export function Comments({ file, fapi, video }: {
   const [error, setError] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  /** Who could see a private comment; unknown on older devices. */
+  const [audience, setAudience] = useState<CommentAudience | null>(null)
+  /** `null`: everyone who may open the file. */
+  const [chosen, setChosen] = useState<string[] | null>(null)
 
   useEffect(() => {
     let live = true
     setComments(null)
     setError('')
     setMoment(null)
-    fapi
-      .comments(file.id)
-      .then((c) => live && setComments(c))
-      .catch((e) => live && setError((e as Error).message))
-    return () => { live = false }
+    setAudience(null)
+    setChosen(null)
+    const load = () =>
+      fapi
+        .comments(file.id)
+        .then((c) => live && setComments(c))
+        .catch((e) => live && setError((e as Error).message))
+    void load()
+    fapi.commentAudience(file.id).then((a) => live && setAudience(a)).catch(() => {})
+    const stop = subscribe((e) => {
+      if (e.type === 'comment.added' && e.file_id === file.id) void load()
+    })
+    return () => { live = false; stop() }
   }, [file.id, fapi])
 
   const post = async () => {
@@ -255,8 +268,8 @@ export function Comments({ file, fapi, video }: {
     if (!body) return
     setBusy(true)
     try {
-      const c = await fapi.addComment(file.id, body, moment ?? undefined)
-      setComments((all) => [...(all ?? []), c])
+      const c = await fapi.addComment(file.id, body, moment ?? undefined, chosen ?? undefined)
+      setComments((all) => [...(all ?? []).filter((x) => x.id !== c.id), c])
       setText('')
       setMoment(null)
     } catch (e) {
@@ -306,6 +319,13 @@ export function Comments({ file, fapi, video }: {
                       </button>
                     )}
                     <span className="font-medium text-fg">{c.author}</span>
+                    {c.guest && <Badge>Guest</Badge>}
+                    {c.visible_to && (
+                      <span className="flex min-w-0 items-center gap-1" title={c.visible_to.length ? `Only ${[c.author, ...c.visible_to].join(', ')} can see this` : 'Only its author can see this'}>
+                        <Lock className="size-3 shrink-0" />
+                        <span className="truncate">{c.visible_to.length ? [c.author, ...c.visible_to].join(', ') : 'Only you'}</span>
+                      </span>
+                    )}
                     <span>{formatRelative(c.created_at)}</span>
                     {c.can_delete && (
                       <button
@@ -337,6 +357,47 @@ export function Comments({ file, fapi, video }: {
             placeholder="Add a comment"
             className="w-full resize-y rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-fg outline-none placeholder:text-subtle focus:border-accent"
           />
+          {audience && text && (
+            <div className="mt-1.5 space-y-2 text-[12px]">
+              <label className="flex items-center gap-2 text-muted">
+                Who sees it
+                <select
+                  className={selectClass}
+                  value={chosen ? 'some' : 'all'}
+                  onChange={(e) => setChosen(e.target.value === 'some' ? [] : null)}
+                >
+                  <option value="all">Everyone who can open the file</option>
+                  <option value="some">Only people I choose</option>
+                </select>
+              </label>
+              {chosen && (
+                <fieldset className="rounded-md border border-line p-2">
+                  <legend className="sr-only">People who see this comment</legend>
+                  {audience.readers.length === 0 && <p className="text-subtle">Nobody else can open this file.</p>}
+                  <div className="max-h-36 space-y-1 overflow-auto">
+                    {audience.readers.map((r) => (
+                      <label key={r.member} className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="size-3.5 accent-accent"
+                          checked={chosen.includes(r.member)}
+                          onChange={(e) => setChosen(e.target.checked ? [...chosen, r.member] : chosen.filter((m) => m !== r.member))}
+                        />
+                        <span className="truncate">{r.name}</span>
+                        {r.kind !== 'person' && <span className="text-subtle">{r.kind === 'group' ? 'group' : 'paired device'}</span>}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-subtle">
+                    {chosen.length ? 'You and the people you chose see it. Nobody else is told, not even owners.' : 'Until you choose someone, only you see it.'}
+                  </p>
+                </fieldset>
+              )}
+              {!chosen && audience.review_links > 0 && (
+                <p className="text-warn">This file has a review link: people without an account who open it see this comment too.</p>
+              )}
+            </div>
+          )}
           <div className="mt-1.5 flex items-center justify-end gap-3">
             {video && moment !== null && text && (
               <span className="flex items-center gap-1.5 text-[12px] text-muted">

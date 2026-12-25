@@ -78,7 +78,14 @@ export interface FileComment {
   /** The moment of a video it is about. */
   at_ms?: number | null
   can_delete: boolean
+  /** Written through a review link, by someone without an account. */
+  guest?: boolean
+  /** Private: who sees it besides its author (nobody, when empty). */
+  visible_to?: string[]
 }
+/** Someone a private comment can be for. */
+export interface CommentReader { member: string; kind: 'person' | 'group' | 'device'; name: string }
+export interface CommentAudience { readers: CommentReader[]; review_links: number }
 /** Small copies of a folder's videos. */
 export interface OptimizeState {
   on: boolean
@@ -444,6 +451,13 @@ export interface Me { user_id: string | null; username: string; role: Role; loca
 export interface Session { token: string; expires_at: number; user: User }
 /** The password was right; a code from the authenticator app is needed next. */
 export interface CodeNeeded { two_factor: true; ticket: string }
+/** Two-step sign-in is required here, and has to be set up first. */
+export interface SetupNeeded { setup_two_factor: true; ticket: string }
+export interface SignInPolicy {
+  two_step_required: boolean
+  /** People who have not set it up. */
+  without: string[]
+}
 
 export interface Passkey { id: string; name: string; created_at: number; last_used_at: number | null }
 export interface SignInSession {
@@ -460,6 +474,8 @@ export interface SignInSession {
 export interface SecurityStatus {
   two_factor: boolean
   two_factor_since: number | null
+  /** Everyone has to use it here. */
+  two_factor_required?: boolean
   recovery_codes_left: number
   passkeys: Passkey[]
   sessions: SignInSession[]
@@ -580,9 +596,19 @@ export interface ShareLink {
   created_at: number
   bytes_done: number | null
   bytes_total: number | null
+  /** For watching or viewing the file and commenting on it (since 1.2). */
+  review?: boolean
+  /** A review link that also offers the original. */
+  can_download?: boolean
+  /** Comments that came through a review link. */
+  comments?: number
 }
 
 export interface ShareServices {
+  /** Links for review can be made there (since 1.2). */
+  review?: boolean
+  /** Videos play through them in smaller versions. */
+  ffmpeg?: boolean
   send_url: string
   send: { MAX_FILE_SIZE: number; MAX_DOWNLOADS: number; MAX_EXPIRE_SECONDS: number } | null
   send_error: string | null
@@ -591,7 +617,7 @@ export interface ShareServices {
   default_page_url: string
   /** Why links from this PC cannot work right now. */
   pc_problem: string | null
-  /** Downloads go through the public relays, which are slow (about 1 Mbit/s). */
+  /** Downloads go through the public relays, which are slow (0.4 to 1 Mbit/s). */
   pc_public_relay: boolean
   can_configure: boolean
 }
@@ -919,6 +945,18 @@ export interface ActivityEntry {
   timestamp: number
 }
 
+/** An entry of the history of all devices. */
+export interface HistoryEntry extends ActivityEntry { device_id: string; device: string }
+export interface HistoryDevice {
+  id: string
+  name: string
+  /** `old`: its HearthDrive cannot be searched yet. */
+  state: 'ok' | 'offline' | 'old' | 'refused'
+  /** Everything; everything but sign-ins, accounts and devices; or only what this person did. */
+  sees: 'all' | 'files' | 'own' | ''
+}
+export interface HistorySearch { q?: string; kinds?: string; device?: string; from?: number; until?: number }
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -1106,12 +1144,15 @@ function createFileApi(prefix: string) {
     shares: () => r<ShareLink[]>('GET', '/shares'),
     refreshShares: () => r<ShareLink[]>('POST', '/shares/refresh'),
     /** `expires_secs: 0` (links from this PC): for good. No `downloads`: no limit. */
-    createShare: (b: { file_id: string; provider: 'pc' | 'send'; expires_secs?: number; downloads?: number; password?: string }) =>
+    createShare: (b: { file_id: string; provider: 'pc' | 'send'; expires_secs?: number; downloads?: number; password?: string; review?: { download: boolean; earlier_comments: boolean } }) =>
       r<ShareLink>('POST', '/shares', b),
     deleteShare: (id: string) => r<void>('DELETE', `/shares/${id}`),
     sharedWithMe: () => r<SharedWithMe[]>('GET', '/shared-folders/mine'),
     comments: (id: string) => r<FileComment[]>('GET', `/files/${id}/comments`),
-    addComment: (id: string, body: string, at_ms?: number) => r<FileComment>('POST', `/files/${id}/comments`, { body, at_ms }),
+    /** With `visible_to` (of `commentAudience`), private: only offered where that call is known. */
+    addComment: (id: string, body: string, at_ms?: number, visible_to?: string[]) =>
+      r<FileComment>('POST', `/files/${id}/comments`, { body, at_ms, visible_to }),
+    commentAudience: (id: string) => r<CommentAudience>('GET', `/files/${id}/comments/audience`),
     optimize: (id: string) => r<OptimizeState>('GET', `/files/${id}/optimize`),
     setOptimize: (id: string, height: number) => r<OptimizeState>('PUT', `/files/${id}/optimize`, { height }),
     stopOptimize: (id: string) => r<void>('DELETE', `/files/${id}/optimize`),
@@ -1142,7 +1183,12 @@ export const api = {
   health: () => request<{ status: string; version: string }>('GET', '/health'),
   setupStatus: () => request<{ needs_setup: boolean; node_name: string }>('GET', '/setup/status'),
   setup: (b: { node_name: string; username: string; password: string }) => request<Session>('POST', '/setup', b),
-  login: (username: string, password: string) => request<Session | CodeNeeded>('POST', '/auth/login', { username, password }),
+  login: (username: string, password: string) => request<Session | CodeNeeded | SetupNeeded>('POST', '/auth/login', { username, password }),
+  loginSetup: (ticket: string) => request<{ secret: string; uri: string }>('POST', '/auth/login/setup', { ticket }),
+  loginSetupFinish: (ticket: string, code: string) =>
+    request<Session & { recovery_codes: string[] }>('POST', '/auth/login/setup/finish', { ticket, code }),
+  signInPolicy: () => request<SignInPolicy>('GET', '/auth/policy'),
+  setSignInPolicy: (b: { two_step_required: boolean; password: string; code?: string }) => request<SignInPolicy>('PUT', '/auth/policy', b),
   loginCode: (ticket: string, code: string) => request<Session>('POST', '/auth/login/code', { ticket, code }),
   passkeyStart: () => request<{ challenge: string; rp_id: string }>('POST', '/auth/passkey/start'),
   passkeySignIn: (b: PasskeyAnswer & { challenge: string }) => request<Session>('POST', '/auth/passkey', b),
@@ -1159,6 +1205,13 @@ export const api = {
   endOtherSessions: () => request<{ ended: number }>('POST', '/auth/sessions/end-others'),
   logout: () => request<void>('POST', '/auth/logout'),
   me: () => request<Me>('GET', '/auth/me'),
+  history: (search: HistorySearch, after?: HistoryEntry, limit = 100) =>
+    request<{ entries: HistoryEntry[]; more: boolean; devices: HistoryDevice[] }>('GET', `/history${q({ ...search, limit, after_time: after?.timestamp, after_id: after?.id })}`),
+  /** A file with everything the search finds. Its address works once. */
+  exportHistory: async (format: 'csv' | 'json', search: HistorySearch) => {
+    const made = await request<{ url: string; filename: string; entries: number; cut: boolean; devices: HistoryDevice[] }>('POST', '/history/export', { ...search, format })
+    return { ...made, url: absoluteUrl(made.url) }
+  },
   activity: (limit = 20) => request<ActivityEntry[]>('GET', `/activity${q({ limit })}`),
 
   drives: () => request<Drive[]>('GET', '/storage/drives'),

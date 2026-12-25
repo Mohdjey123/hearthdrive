@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { FolderOpen, HardDrive, Lock, LockOpen, LogOut, Monitor, Moon, Sun, Trash2, UserPlus } from 'lucide-react'
 import { api, closeAction, connection, fileApi, isMobile, libraryApi, isTauri, peerPrefix, setCloseAction, setTerminalEnabled, setTerminalShell, terminalApi, testTerminalShell, type TerminalInfo, thisDevice, type CloseAction, type Device, type Person, type Role, type StorageRoot, type User, type VirtualDriveStatus } from '../services/api'
 import { MenuPages } from '../components/MenuPages'
-import { SecurityPanel } from '../components/Security'
+import { ConfirmFields, SecurityPanel } from '../components/Security'
 import { ProgramsPanel } from '../components/Programs'
 import { toast, toastError } from '../components/Toasts'
 import { useResource } from '../hooks/useResource'
@@ -169,9 +169,83 @@ function PersonAccess({ user, onClose, onSaved }: { user: User; onClose: () => v
   )
 }
 
+/** Requiring two-step sign-in of everyone who signs in here. */
+function RequireTwoStep({ version, onChanged }: { version: unknown; onChanged: () => void }) {
+  const policy = useResource(() => api.signInPolicy(), [version])
+  const mine = useResource(() => api.security(), [version])
+  const [open, setOpen] = useState(false)
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (!policy.data || !mine.data) return null
+  const on = policy.data.two_step_required
+  const { without } = policy.data
+  const names = without.length > 4 ? `${without.slice(0, 3).join(', ')} and ${without.length - 3} others` : without.join(', ')
+  const start = () => {
+    setPassword('')
+    setCode('')
+    setError('')
+    setOpen(true)
+  }
+  const save = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await api.setSignInPolicy({ two_step_required: !on, password, code: mine.data?.two_factor ? code.trim() : undefined })
+      toast(on ? 'Two-step sign-in is optional again' : 'Everyone who signs in now needs two-step sign-in')
+      setOpen(false)
+      policy.reload()
+      onChanged()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3">
+      <div className="min-w-0 flex-1 basis-64">
+        <div className="font-medium">Two-step sign-in for everyone {on && <Badge tone="good">Required</Badge>}</div>
+        <p className="mt-0.5 text-[12px] text-subtle">
+          {on
+            ? without.length ? `${names} will set it up at the next sign-in.` : 'Everyone has set it up.'
+            : !mine.data.two_factor ? 'To require it, first turn it on for yourself under Security.'
+            : without.length ? `Not set up yet: ${names}.` : 'Everyone has set it up; new people would not have to.'}
+        </p>
+      </div>
+      <Button size="sm" disabled={!on && !mine.data.two_factor} onClick={start}>{on ? 'Stop requiring it' : 'Require it'}</Button>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title={on ? 'Stop requiring two-step sign-in?' : 'Require two-step sign-in?'}
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant={on ? 'danger' : 'primary'} loading={busy} disabled={!password || (mine.data.two_factor && !code.trim())} onClick={() => void save()}>
+              {on ? 'Stop requiring it' : 'Require it'}
+            </Button>
+          </>
+        }
+      >
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void save() }}>
+          <p className="text-muted">
+            {on
+              ? 'People can turn it off for themselves again, and new people sign in with only a password.'
+              : `Everyone who signs in with a password also enters a code from an app on their phone. ${without.length ? `${names} ${without.length === 1 ? 'is' : 'are'} signed out now and ${without.length === 1 ? 'sets' : 'set'} it up at the next sign-in. ` : ''}Passkeys work as before, and so do paired devices and tokens for programs.`}
+          </p>
+          <ConfirmFields twoFactor={mine.data.two_factor} password={password} code={code} onPassword={setPassword} onCode={setCode} />
+          <ErrorNote>{error}</ErrorNote>
+          <button type="submit" hidden />
+        </form>
+      </Modal>
+    </div>
+  )
+}
+
 /** Accounts that can sign in to this computer's HearthDrive from a browser on it. */
-function People({ meId }: { meId: string | null }) {
-  const users = useResource(() => api.users(), [])
+function People({ meId, version, onChanged }: { meId: string | null; version: number; onChanged: () => void }) {
+  const users = useResource(() => api.users(), [version])
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<User | null>(null)
   const [access, setAccess] = useState<User | null>(null)
@@ -296,6 +370,7 @@ function People({ meId }: { meId: string | null }) {
           ))}
         </ul>
       )}
+      {meId && <RequireTwoStep version={users.data} onChanged={onChanged} />}
       <p className="border-t border-line px-4 py-2.5 text-[12px] text-subtle">
         People sign in with their own name and password in a browser on this computer, with a code or a passkey if they set one up.
         Owners and administrators see all storage; others can be limited to some locations. A locked account cannot sign in. Paired
@@ -933,6 +1008,9 @@ export function Settings() {
   const info = useResource(() => api.systemInfo(), [])
   const [codesOpen, setCodesOpen] = useState(false)
   const [choosing, setChoosing] = useState(false)
+  /** Counts changes to sign-in, which Security and People both show. */
+  const [signInChanges, setSignInChanges] = useState(0)
+  const signInChanged = () => setSignInChanges((n) => n + 1)
   const me = phase.kind === 'ready' ? phase.me : null
 
   const themes: { value: ThemePref; label: string; icon: typeof Sun }[] = [
@@ -989,9 +1067,9 @@ export function Settings() {
         </div>
       </Panel>
 
-      {!isMobile() && me?.user_id && !me.device_id && <SecurityPanel />}
+      {!isMobile() && me?.user_id && !me.device_id && <SecurityPanel version={signInChanges} onChanged={signInChanged} />}
 
-      {!isMobile() && me && (me.role === 'owner' || me.role === 'administrator') && <People meId={me.user_id} />}
+      {!isMobile() && me && (me.role === 'owner' || me.role === 'administrator') && <People meId={me.user_id} version={signInChanges} onChanged={signInChanged} />}
 
       {isMobile() && me && me.role === 'owner' && (
         <Panel title="Phone storage" className="mb-4">

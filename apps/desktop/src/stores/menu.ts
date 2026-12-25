@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { ArrowUpDown, Clapperboard, Copy, FileText, Folder, Images, FolderSync, Globe, HardDrive, HeartPulse, History, ImageUp, LayoutGrid, Link2, MonitorSmartphone, Puzzle, Settings, Wand2 } from 'lucide-react'
+import { ArrowUpDown, Clapperboard, Copy, FileText, Folder, Images, FolderSync, Globe, HardDrive, HeartPulse, History, ImageUp, LayoutGrid, Link2, MonitorSmartphone, Puzzle, ScrollText, Settings, Wand2 } from 'lucide-react'
 import type { Page } from '../hooks/useRoute'
 import { api, fileApi, isMobile, rulesApi, toolsApi, uploadLinksApi } from '../services/api'
 import { useRole } from './session'
@@ -22,15 +22,16 @@ export const NAV: { page: Page; label: string; icon: typeof Folder; about: strin
   { page: 'copies', label: 'Copies', icon: Copy, about: 'Extra copies of a folder on other devices' },
   { page: 'backups', label: 'Backups', icon: History, about: 'Backups you can go back to, day by day' },
   { page: 'backup', label: 'Backup', icon: ImageUp, about: 'Send this phone’s photos to a computer' },
-  { page: 'shares', label: 'Sharing', icon: Link2, about: 'Shared folders and download links' },
+  { page: 'shares', label: 'Sharing', icon: Link2, about: 'Shared folders, download and review links' },
   { page: 'transfers', label: 'Transfers', icon: ArrowUpDown, about: 'Copies and uploads under way' },
+  { page: 'history', label: 'History', icon: ScrollText, about: 'Who did what, on all your devices' },
   { page: 'settings', label: 'Settings', icon: Settings, about: '' },
 ]
 
 /** The same pages, as people choose them. */
 export const GROUPS: { title: string; pages: Page[] }[] = [
   { title: 'Your files', pages: ['overview', 'photos', 'media', 'documents', 'storage'] },
-  { title: 'Devices and sharing', pages: ['devices', 'globe', 'shares', 'transfers'] },
+  { title: 'Devices and sharing', pages: ['devices', 'globe', 'shares', 'transfers', 'history'] },
   { title: 'Keeping files safe', pages: ['backup', 'backups', 'sync', 'copies', 'health'] },
   { title: 'Extras', pages: ['automation', 'plugins'] },
 ]

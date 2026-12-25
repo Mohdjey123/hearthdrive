@@ -273,6 +273,19 @@ impl Database {
         Ok(sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'owner' AND locked_at IS NULL").fetch_one(&self.pool).await?)
     }
 
+    /// Signs out everyone (or `user_id` only) who has no two-step sign-in and
+    /// did not sign in with a passkey, everywhere. Returns how many sessions.
+    pub async fn end_one_step_sessions(&self, user_id: Option<&str>) -> Result<u64> {
+        let r = sqlx::query(
+            "DELETE FROM sessions WHERE COALESCE(method, '') <> 'passkey' \
+             AND user_id IN (SELECT id FROM users WHERE totp_enabled_at IS NULL AND (?1 IS NULL OR id = ?1))",
+        )
+        .bind(user_id)
+        .execute(&self.writer)
+        .await?;
+        Ok(r.rows_affected())
+    }
+
     /// Two-step sign-in, lock and passkeys of every account.
     pub async fn user_security(&self) -> Result<Vec<UserSecurity>> {
         Ok(sqlx::query_as::<_, UserSecurity>(
@@ -288,7 +301,7 @@ impl Database {
     pub async fn security_activity(&self, limit: i64) -> Result<Vec<ActivityEntry>> {
         Ok(sqlx::query_as::<_, ActivityEntry>(
             "SELECT a.id, a.action, a.resource, \
-                    COALESCE(u.username, CASE WHEN d.is_local = 0 THEN d.name END) AS username, a.timestamp \
+                    COALESCE(a.actor, u.username, CASE WHEN d.is_local = 0 THEN d.name END) AS username, a.timestamp \
              FROM activity_log a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN devices d ON d.id = a.device_id \
              WHERE a.action LIKE 'auth.%' OR a.action LIKE 'user.%' OR a.action LIKE 'device.%' \
                 OR a.action LIKE 'pairing.%' OR a.action LIKE 'setup.%' OR a.action = 'backup.key_shown' \

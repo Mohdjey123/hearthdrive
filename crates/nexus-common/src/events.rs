@@ -56,6 +56,10 @@ pub enum Event {
     /// came back, or a verification started or finished.
     #[serde(rename = "health.updated")]
     HealthUpdated,
+    /// Someone commented on a file, for everyone who may open it to see.
+    /// Private comments are not told to all.
+    #[serde(rename = "comment.added")]
+    CommentAdded { root_id: String, path: String, file_id: String, author: String },
 }
 
 impl Event {
@@ -71,7 +75,8 @@ impl Event {
             | Event::FileCreated { root_id, .. }
             | Event::FileModified { root_id, .. }
             | Event::FileDeleted { root_id, .. }
-            | Event::FileMoved { root_id, .. } => Some(root_id),
+            | Event::FileMoved { root_id, .. }
+            | Event::CommentAdded { root_id, .. } => Some(root_id),
             _ => None,
         }
     }
@@ -82,7 +87,10 @@ impl Event {
     /// folders of a storage location hear about those.
     pub fn paths(&self) -> Vec<&str> {
         match self {
-            Event::FileCreated { path, .. } | Event::FileModified { path, .. } | Event::FileDeleted { path, .. } => vec![path],
+            Event::FileCreated { path, .. }
+            | Event::FileModified { path, .. }
+            | Event::FileDeleted { path, .. }
+            | Event::CommentAdded { path, .. } => vec![path],
             Event::FileMoved { from, to, .. } => vec![from, to],
             _ => vec![],
         }

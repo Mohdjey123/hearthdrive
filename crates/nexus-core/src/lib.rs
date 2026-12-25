@@ -9,7 +9,7 @@ use nexus_common::time::now_ms;
 use nexus_database::Database;
 use nexus_indexer::Indexer;
 use nexus_devices::NodeIdentity;
-use nexus_network::{P2pConfig, P2pNode};
+use nexus_network::{P2pConfig, RelayChoice, P2pNode};
 use nexus_security::generate_token;
 use nexus_storage::StorageManager;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -165,9 +165,16 @@ pub async fn run_with(
 
 
     // `NEXUS_NETWORK=local` keeps the endpoint on loopback without relays:
-    // only other nodes on this computer can connect (development).
+    // only other nodes on this computer can connect (development). Naming a
+    // relay with `NEXUS_RELAY` as well gives links something to go through.
     let p2p_config = match std::env::var("NEXUS_NETWORK").as_deref() {
-        Ok("local") => P2pConfig::loopback(),
+        Ok("local") => {
+            let mut config = P2pConfig::loopback();
+            if let relay @ RelayChoice::Custom(_) = P2pConfig::from_env(address.port()).relay {
+                config.relay = relay;
+            }
+            config
+        }
         _ => P2pConfig::from_env(address.port()),
     };
     let p2p = Arc::new(

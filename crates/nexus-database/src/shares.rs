@@ -39,6 +39,13 @@ pub struct Share {
     /// A shared folder's zip, served while the link lasts.
     #[serde(skip)]
     pub local_path: Option<String>,
+    /// People watch or view the file and comment on it.
+    pub review: bool,
+    /// Review links: whether the original is offered too.
+    pub can_download: bool,
+    /// Review links: comments from before this are not shown.
+    #[serde(skip)]
+    pub comments_since: i64,
 }
 
 pub struct NewShare<'a> {
@@ -55,19 +62,29 @@ pub struct NewShare<'a> {
     pub job_id: Option<&'a str>,
     pub owner_key: &'a str,
     pub created_by: &'a str,
+    /// A review link, and how.
+    pub review: Option<NewReview>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewReview {
+    pub can_download: bool,
+    /// Show the comments already there.
+    pub earlier_comments: bool,
 }
 
 const COLUMNS: &str = "id, file_id, root_id, name, is_dir, size, provider, service, url, remote_id, owner_token, \
                        expires_at, downloads, downloaded, has_password, status, error, job_id, owner_key, created_by, created_at, \
-                       token_hash, password_hash, local_path";
+                       token_hash, password_hash, local_path, review, can_download, comments_since";
 
 impl Database {
     pub async fn create_share(&self, s: &NewShare<'_>) -> Result<Share> {
         let id = new_id();
+        let now = now_ms();
         sqlx::query(
             "INSERT INTO shares (id, file_id, root_id, name, is_dir, size, provider, service, expires_at, downloads, \
-             has_password, status, job_id, owner_key, created_by, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?, ?)",
+             has_password, status, job_id, owner_key, created_by, created_at, review, can_download, comments_since) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(s.file_id)
@@ -83,7 +100,10 @@ impl Database {
         .bind(s.job_id)
         .bind(s.owner_key)
         .bind(s.created_by)
-        .bind(now_ms())
+        .bind(now)
+        .bind(s.review.is_some())
+        .bind(s.review.is_none_or(|r| r.can_download))
+        .bind(if s.review.is_some_and(|r| !r.earlier_comments) { now } else { 0 })
         .execute(&self.writer)
         .await?;
         self.get_share(&id).await
@@ -196,6 +216,23 @@ impl Database {
         .execute(&self.writer)
         .await?;
         Ok(())
+    }
+
+    /// How many comments came through each review link.
+    pub async fn review_comment_counts(&self) -> Result<std::collections::HashMap<String, i64>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT share_id, COUNT(*) FROM file_comments WHERE share_id IS NOT NULL GROUP BY share_id")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Review links to a file that still work.
+    pub async fn review_links_of(&self, file_id: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT COUNT(*) FROM shares WHERE file_id = ? AND review = 1 AND status = 'active' AND expires_at > ?")
+            .bind(file_id)
+            .bind(now_ms())
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// Kept folder zips of links that no longer work, as `(id, path)`.

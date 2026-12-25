@@ -68,14 +68,16 @@ function Rates({ d }: { d: Device }) {
   )
 }
 
-type Slot = 0 | 1 | 2 | 3
-/** Where a name goes beside its device: above, below, right or left. */
-const SLOTS: ((w: number, h: number) => [number, number])[] = [
-  (w, h) => [-w / 2, -h - 20],
-  (w) => [-w / 2, 20],
-  (_, h) => [22, -h / 2],
-  (w, h) => [-w - 22, -h / 2],
-]
+/** Where a name goes beside its device: above, below, right or left, and
+ *  further rows of those for devices that share a place. */
+const SLOTS: ((w: number, h: number) => [number, number])[] = [0, 1, 2].flatMap((row) => [
+  (w: number, h: number): [number, number] => [-w / 2, -h - 20 - row * (h + 10)],
+  (w: number, h: number): [number, number] => [-w / 2, 20 + row * (h + 10)],
+  ...(row ? [-1, 1] : [0]).flatMap((up) => [
+    (_: number, h: number): [number, number] => [22, -h / 2 + up * row * (h + 10)],
+    (w: number, h: number): [number, number] => [-w - 22, -h / 2 + up * row * (h + 10)],
+  ]),
+])
 
 /** Space is darker than the app's other pages, and what lies over it fades into it. */
 const SPACE = { '--nx-bg': '#0b0b0a' } as CSSProperties
@@ -89,7 +91,7 @@ export function Globe() {
   const scene = useRef<Scene | null>(null)
   const labels = useRef(new Map<string, HTMLElement>())
   const pills = useRef(new Map<string, HTMLElement>())
-  const slots = useRef(new Map<string, Slot>())
+  const slots = useRef(new Map<string, number>())
   const [drawable, setDrawable] = useState(canDraw)
   const [hovered, setHovered] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -135,7 +137,7 @@ export function Globe() {
       if (el) {
         const [w, h] = [el.offsetWidth, el.offsetHeight]
         const before = slots.current.get(p.id) ?? 0
-        const order = [before, ...([0, 1, 2, 3] as Slot[]).filter((s) => s !== before)] as Slot[]
+        const order = [before, ...SLOTS.keys()]
         const slot = order.find((s) => {
           const [dx, dy] = SLOTS[s](w, h)
           const [x, y] = [p.x + dx, p.y + dy]
@@ -148,15 +150,26 @@ export function Globe() {
         el.style.opacity = String(p.seen)
         el.style.pointerEvents = p.seen > 0.5 ? '' : 'none'
       }
+    }
+    // Once every name has its place: speeds, on the line to a device, or
+    // beside the name of one in the same place, which has no line.
+    for (const p of at) {
       const pill = pills.current.get(p.id)
-      if (pill && p.arc) {
-        const [w, h] = [pill.offsetWidth, pill.offsetHeight]
-        const [x, y] = [p.arc.x - w / 2, p.arc.y - h / 2]
-        const clear = free(x, y, w, h)
-        if (clear) taken.push([x, y, w, h])
-        pill.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
-        pill.style.opacity = String(clear ? p.arc.seen : 0)
+      const el = labels.current.get(p.id)
+      if (!pill || !el) continue
+      const [w, h] = [pill.offsetWidth, pill.offsetHeight]
+      const [dx, dy] = SLOTS[slots.current.get(p.id) ?? 0](el.offsetWidth, el.offsetHeight)
+      const [left, top] = [p.x + dx, p.y + dy]
+      const middle = top + (el.offsetHeight - h) / 2
+      const spots = p.arc
+        ? [0, 1, -1].map((row) => [p.arc!.x - w / 2, p.arc!.y - h / 2 + row * (h + 4)])
+        : [[left + el.offsetWidth + 6, middle], [left - w - 6, middle], [left + (el.offsetWidth - w) / 2, top + el.offsetHeight + 4], [left + (el.offsetWidth - w) / 2, top - h - 4]]
+      const spot = spots.find(([x, y]) => x > 0 && x + w < width && free(x, y, w, h))
+      if (spot) {
+        taken.push([spot[0], spot[1], w, h])
+        pill.style.transform = `translate(${Math.round(spot[0])}px, ${Math.round(spot[1])}px)`
       }
+      pill.style.opacity = String(spot ? (p.arc ?? p).seen : 0)
     }
   }, [])
 
@@ -177,8 +190,8 @@ export function Globe() {
 
   useEffect(() => {
     scene.current?.update(
-      placed.map(({ device: d, lat, lon }) => ({
-        id: d.id, main: d.is_local, lat, lon, live: d.is_local || (d.online && d.blocked_at === null), receiving: d.is_local ? 0 : d.rx_bps, sending: d.is_local ? 0 : d.tx_bps,
+      placed.map(({ device: d, lat, lon, shares }) => ({
+        id: d.id, main: d.is_local, lat, lon, shares, live: d.is_local || (d.online && d.blocked_at === null), receiving: d.is_local ? 0 : d.rx_bps, sending: d.is_local ? 0 : d.tx_bps,
       })),
     )
   })
@@ -204,7 +217,7 @@ export function Globe() {
   const online = peers.filter((p) => p.device.online)
   const busy = online.map((p) => p.device).filter(moving)
   const [rx, tx] = [busy.reduce((s, d) => s + d.rx_bps, 0), busy.reduce((s, d) => s + d.tx_bps, 0)]
-  const spread = placed.some((p) => p.lat !== p.spot.lat || p.lon !== p.spot.lon)
+  const shared = placed.some((p) => p.shares)
 
   const least = Math.max(rx, tx) / 20
 
@@ -304,7 +317,7 @@ export function Globe() {
             </li>
           ))}
         </ul>
-        {spread && <p className="mt-1 text-[11.5px] text-subtle">Devices in the same place are drawn a little apart. Places are approximate.</p>}
+        {shared && <p className="mt-1 text-[11.5px] text-subtle">Devices in the same place share one light. Places are approximate.</p>}
       </nav>
 
       {chosen && main && (

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the download page that "Link from this PC" share links open
 # (apps/link-page) into a folder ready to put on any HTTPS host:
-# index.html, link.js, sw.js and pkg/ (iroh compiled to WebAssembly).
+# the files of web/ and pkg/ (iroh compiled to WebAssembly).
 #
 #   scripts/build-link-page.sh [out-dir]      (default: dist/link-page)
 #
@@ -19,6 +19,6 @@ wasm-pack build --target web --release --out-dir web/pkg --no-typescript --no-pa
 
 rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
-cp web/index.html web/link.js web/sw.js "$OUT/"
+cp web/index.html web/link.js web/review.js web/sw.js web/hls.light.min.mjs web/hls.LICENSE.txt "$OUT/"
 cp web/pkg/hearthdrive_link.js web/pkg/hearthdrive_link_bg.wasm "$OUT/pkg/"
 echo "Link page built in $OUT"

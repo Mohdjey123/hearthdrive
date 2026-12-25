@@ -1,5 +1,5 @@
 // Downloads a "Link from this PC" share straight from the computer that has
-// it. Everything the link needs is after the # in the address, which the
+// it, or opens it for review (review.js). Everything the link needs is after the # in the address, which the
 // browser never sends to this page's server.
 import init, { Link } from './pkg/hearthdrive_link.js'
 
@@ -15,6 +15,10 @@ let partial = null
 
 function show(view) {
   for (const v of VIEWS) $(v).hidden = v !== view
+  // On a review page the file and its comments take the card's place.
+  const reviewing = view === 'ready' && Boolean(info?.review)
+  $('card').hidden = reviewing
+  document.body.classList.toggle('wide', Boolean(info?.review))
 }
 
 function fail(message, canResume = false) {
@@ -44,6 +48,69 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))])
 }
 
+/** One new connection when the old one broke, however many ask for it. */
+let mending = null
+
+function mend() {
+  mending ??= (async () => {
+    link?.close().catch(() => {})
+    link = await withTimeout(Link.open(location.hash), CONNECT_TIMEOUT_MS, 'Could not reach the computer again. It may be offline or asleep.')
+  })().finally(() => (mending = null))
+  return mending
+}
+
+/** Runs `use` on the connection, and once more on a new one if it broke. */
+async function connected(use) {
+  if (mending) await mending
+  const current = link
+  try {
+    return await use(current)
+  } catch (e) {
+    if (!/connection to the computer was lost/i.test(words(e))) throw e
+    if (link === current) await mend()
+    return use(link)
+  }
+}
+
+/** What review.js works with. */
+const reviewContext = () => ({
+  info,
+  size,
+  words,
+  /** A question with a short answer. */
+  ask: (request) => connected(async (l) => JSON.parse(await l.ask(JSON.stringify({ ...request, password })))),
+  /** An answer followed by bytes, kept in memory. */
+  gather: (request, progress, begun) =>
+    connected(async (l) => {
+      const parts = []
+      let got = 0
+      const answer = await l.fetch(
+        JSON.stringify({ ...request, password }),
+        (chunk) => {
+          parts.push(chunk)
+          got += chunk.length
+          progress?.(got)
+        },
+        () => begun?.(),
+      )
+      return { answer: JSON.parse(answer), parts }
+    }),
+  /** Whether the service worker can answer this page's requests. */
+  worker: async () => {
+    try {
+      const reg = await registerWorker()
+      if (!reg) return false
+      if (navigator.serviceWorker.controller) return true
+      const taken = new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), { once: true }))
+      reg.active.postMessage({ claim: true })
+      return await withTimeout(taken, 5000, 'none')
+    } catch {
+      return false
+    }
+  },
+  download: startDownload,
+})
+
 async function connect() {
   show('connecting')
   if (!location.hash || location.hash.length < 10) {
@@ -71,7 +138,13 @@ async function connect() {
 async function ask() {
   const answer = JSON.parse(await link.info(password))
   if (answer.ok) {
+    const first = !info
     info = answer
+    if (info.review && first) {
+      const { open } = await import('./review.js')
+      $('promise').textContent = 'Nothing was uploaded anywhere: the file comes from that computer while you look at it, and only you and that computer can read it.'
+      void open(reviewContext())
+    }
     showReady()
     return
   }
@@ -94,7 +167,7 @@ function showReady() {
     $('until').textContent = `This link works until ${new Date(info.expires_at).toLocaleString()}.`
   }
   show('ready')
-  $('download').focus()
+  if (!info.review) $('download').focus()
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +334,7 @@ async function download(sink, offset) {
   }
 }
 
-$('download').addEventListener('click', async () => {
+async function startDownload() {
   if (!info) return
   let sink
   try {
@@ -272,7 +345,9 @@ $('download').addEventListener('click', async () => {
     return
   }
   await download(sink, 0)
-})
+}
+
+$('download').addEventListener('click', startDownload)
 
 $('again').addEventListener('click', () => showReady())
 

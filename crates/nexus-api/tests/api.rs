@@ -700,6 +700,51 @@ async fn shared_folders_drop_folders_and_comments() {
     let (s, _) = call(app, Method::DELETE, &format!("{comments}/{}", mine["id"].as_str().unwrap()), Some(&anna), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 
+    // Private comments: their author and the people chosen, nobody else.
+    let audience = format!("{comments}/audience");
+    let (s, v) = call(app, Method::GET, &audience, Some(&anna), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut readers: Vec<&str> = v["readers"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    readers.sort();
+    assert_eq!(readers, ["bob", "owner"], "carl may not open it, and she is not listed herself");
+    assert_eq!(v["review_links"], 0);
+    let (s, _) = call(app, Method::GET, &audience, Some(&carl), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let private = |who: Value| json!({"body": "Between us", "visible_to": who});
+    let (s, _) = call(app, Method::POST, &comments, Some(&anna), Some(private(json!([format!("user:{carl_id}")])))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "not for someone who may not open the file");
+    let (s, to_bob) = call(app, Method::POST, &comments, Some(&anna), Some(private(json!([format!("user:{bob_id}")])))).await;
+    assert_eq!(s, StatusCode::CREATED, "{to_bob}");
+    assert_eq!(to_bob["visible_to"], json!(["bob"]));
+    let (s, note) = call(app, Method::POST, &comments, Some(&anna), Some(private(json!([])))).await;
+    assert_eq!(s, StatusCode::CREATED, "{note}");
+    for (who, count) in [(&anna, 2), (&bob, 1), (&owner, 0)] {
+        let (_, v) = call(app, Method::GET, &comments, Some(who), None).await;
+        assert_eq!(v.as_array().unwrap().len(), count, "{v}");
+    }
+    let to_bob_uri = format!("{comments}/{}", to_bob["id"].as_str().unwrap());
+    let (s, _) = call(app, Method::DELETE, &to_bob_uri, Some(&owner), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "the owner does not learn that it is there");
+    let (s, _) = call(app, Method::DELETE, &to_bob_uri, Some(&bob), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // For a group: whoever is in it, also later.
+    let (s, team) = call(app, Method::POST, "/api/v1/groups", Some(&owner), Some(json!({"name": "Editors", "members": [bob_id]}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let group = format!("group:{}", team["id"].as_str().unwrap());
+    let (s, _) = call(app, Method::POST, &comments, Some(&anna), Some(private(json!([group])))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "she is not in it, so she is not told of it");
+    let (s, v) = call(app, Method::POST, &comments, Some(&owner), Some(private(json!([group])))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["visible_to"], json!(["Editors"]));
+    let (_, v) = call(app, Method::GET, &comments, Some(&bob), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 2, "{v}");
+    let (_, v) = call(app, Method::GET, &comments, Some(&anna), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 2, "not the owner's: {v}");
+    let (_, v) = call(app, Method::GET, "/api/v1/activity/find?kinds=comment.added&limit=50", Some(&owner), None).await;
+    assert_eq!(v["entries"].as_array().unwrap().len(), 2, "private ones are not in the log: {v}");
+    let (s, _) = call(app, Method::DELETE, &to_bob_uri, Some(&anna), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
     // Changing members, removing a person, and stopping sharing.
     let family_share = family["id"].as_str().unwrap();
     let (s, v) = call(app, Method::PATCH, &format!("/api/v1/shared-folders/{family_share}"), Some(&owner),

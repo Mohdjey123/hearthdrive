@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shared with HearthDrive</title>
-<meta name="description" content="Download a file someone shared from their own computer with HearthDrive.">
+<meta name="description" content="A file someone shared from their own computer with HearthDrive.">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23F5CB5C' fill-rule='evenodd' d='M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z'/%3E%3C/svg%3E">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23242423'/%3E%3Cpath fill='%23F5CB5C' fill-rule='evenodd' transform='translate(6.72 5.386) scale(.58)' d='M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z'/%3E%3C/svg%3E">
 <style>
   :root {
     --ink: #242423; --ink-soft: #333533; --stone: #525853; --paper: #E8EDDF; --sand: #CFDBD5;
@@ -66,6 +66,51 @@
   @keyframes s { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } .bar > div { transition: none; } }
   [hidden] { display: none !important; }
+
+  /* A review link: the file, and what people say about it. */
+  body.wide header, body.wide footer { max-width: 1240px; }
+  body.wide main { flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 0; gap: 20px; }
+  #review { width: 100%; max-width: 1208px; display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 900px) { #review { grid-template-columns: minmax(0, 1fr) 340px; } }
+  #stage {
+    background: var(--sand); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center; min-height: 160px;
+  }
+  #stage video, #stage img { display: block; max-width: 100%; max-height: 72vh; }
+  #stage video { width: 100%; background: #000; }
+  #stage audio { width: 100%; margin: 28px 20px; }
+  #stage iframe { width: 100%; height: 76vh; border: 0; }
+  #stage pre { margin: 0; padding: 20px; width: 100%; max-height: 72vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.92rem/1.55 ui-monospace, Consolas, monospace; }
+  .wait { margin: 0; padding: 28px 20px; color: var(--stone); text-align: center; }
+  .v-head { margin: 0 0 12px; }
+  #v-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  #v-tools:not(:has(> :not([hidden]))) { display: none; }
+  #quality-row { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+  select {
+    font: inherit; font-size: 0.94rem; color: var(--ink); background: var(--paper); border: 1px solid var(--line);
+    border-radius: 9px; padding: 8px 10px; min-height: 44px;
+  }
+  a.button { display: inline-flex; align-items: center; text-decoration: none; }
+  #comments h2 { font-size: 1.1rem; margin: 0 0 12px; }
+  #c-list { list-style: none; margin: 0 0 18px; padding: 0; }
+  @media (min-width: 900px) { #c-list { max-height: 48vh; overflow: auto; } }
+  #c-list li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  #c-list li:first-child { padding-top: 0; }
+  .c-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 0.94rem; }
+  .c-head time { font-size: 0.84rem; }
+  .c-body { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .c-head strong { overflow-wrap: anywhere; }
+  button.moment, button.link { min-height: 0; padding: 1px 8px; font-size: 0.86rem; border-radius: 6px; }
+  button.moment { font-variant-numeric: tabular-nums; }
+  button.link { background: none; color: var(--ink); text-decoration: underline; font-weight: 400; padding: 1px 2px; }
+  @media (pointer: coarse) { button.moment, button.link { padding-block: 8px; } }
+  textarea {
+    font: inherit; width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); min-height: 88px; margin: 6px 0 8px; resize: vertical; display: block;
+  }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 0 0 12px; min-height: 28px; font-variant-numeric: tabular-nums; }
+  .check input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }
+  #c-form .muted { margin: 10px 0 0; font-size: 0.86rem; }
   footer { color: var(--stone); font-size: 0.86rem; }
   footer a { color: inherit; }
 </style>
@@ -79,7 +124,7 @@
 </header>
 
 <main>
-  <section class="card" aria-live="polite">
+  <section class="card" id="card" aria-live="polite">
     <div id="connecting">
       <h1><span class="spin" aria-hidden="true"></span>Connecting to the computer…</h1>
       <p class="muted">The file comes straight from the computer it is on, through an encrypted connection. This can take a few seconds.</p>
@@ -128,11 +173,41 @@
       </div>
     </div>
   </section>
+
+  <section id="review" hidden>
+    <div>
+      <div class="v-head">
+        <h1 id="v-name"></h1>
+        <div class="muted" id="v-facts"></div>
+      </div>
+      <div id="stage"></div>
+      <div id="v-tools">
+        <button id="v-download" hidden>Download</button>
+        <label id="quality-row" hidden>Quality <select id="quality"></select></label>
+      </div>
+      <p id="v-note" role="status" style="margin-top:12px" hidden></p>
+    </div>
+    <div id="comments">
+      <h2 id="c-title">Comments</h2>
+      <ul id="c-list"></ul>
+      <p class="muted" id="c-none" hidden>No comments yet.</p>
+      <form id="c-form" novalidate>
+        <label for="c-name">Your name</label>
+        <input id="c-name" maxlength="60" autocomplete="name">
+        <label for="c-body">Comment</label>
+        <textarea id="c-body" maxlength="4000"></textarea>
+        <label class="check" id="at-row" hidden><input type="checkbox" id="c-at" checked> <span id="at-text">At 0:00</span></label>
+        <p class="bad" id="c-error" role="alert" hidden></p>
+        <button type="submit" id="c-send">Comment</button>
+        <p class="muted">The person who shared this sees your comment, and so does everyone who can open this file or link.</p>
+      </form>
+    </div>
+  </section>
 </main>
 
 <footer>
   Shared from someone's own computer with <a href="https://mohdjey123.github.io/hearthdrive/" rel="noreferrer">HearthDrive</a>.
-  Nothing was uploaded anywhere: the file is sent only while you download it, and only you and that computer can read it.
+  <span id="promise">Nothing was uploaded anywhere: the file is sent only while you download it, and only you and that computer can read it.</span>
 </footer>
 
 <script type="module" src="link.js"></script>

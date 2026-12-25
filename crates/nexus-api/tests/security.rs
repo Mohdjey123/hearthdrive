@@ -283,3 +283,100 @@ async fn two_step_sign_in_passkeys_sessions_and_locks() {
     let ((st, _), _) = passkey_sign_in(app, &mut key).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn two_step_sign_in_can_be_required_of_everyone() {
+    let h = harness().await;
+    let app = &h.app;
+    let (_, v) = call(app, Method::POST, "/setup", None, Some(json!({"node_name": "Desk", "username": "owner", "password": "owner password 1"}))).await;
+    let owner = s(&v, "token");
+    for (name, role) in [("anna", "editor"), ("bea", "administrator")] {
+        let (st, v) = call(app, Method::POST, "/users", Some(&owner), Some(json!({"username": name, "password": "a long password 1", "role": role}))).await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+    }
+    let login = |who: &'static str, password: &'static str| async move {
+        call(app, Method::POST, "/auth/login", None, Some(json!({"username": who, "password": password}))).await
+    };
+    let anna = s(&login("anna", "a long password 1").await.1, "token");
+
+    // Who sees and sets it.
+    let (st, _) = call(app, Method::GET, "/auth/policy", Some(&anna), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = call(app, Method::GET, "/auth/policy", Some(&owner), None).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({"two_step_required": false, "without": ["owner", "anna", "bea"]})));
+    let on = json!({"two_step_required": true, "password": "owner password 1"});
+    let (st, v) = call(app, Method::PUT, "/auth/policy", Some(&owner), Some(on.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "first for oneself: {v}");
+
+    let (_, v) = call(app, Method::POST, "/auth/2fa/setup", Some(&owner), Some(json!({"password": "owner password 1"}))).await;
+    let secret = unbase32(&s(&v, "secret"));
+    let (st, v) = call(app, Method::POST, "/auth/2fa/enable", Some(&owner), Some(json!({"code": code(&secret, -1)}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let recovery: Vec<String> = v["recovery_codes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+    // Whoever has it already stays signed in.
+    let (_, v) = login("owner", "owner password 1").await;
+    let (st, v) = call(app, Method::POST, "/auth/login/code", None, Some(json!({"ticket": s(&v, "ticket"), "code": recovery[0]}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let owner2 = s(&v, "token");
+    let (st, _) = call(app, Method::PUT, "/auth/policy", Some(&owner2), Some(on)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "it asks for a code too");
+    let (st, v) = call(app, Method::PUT, "/auth/policy", Some(&owner2),
+        Some(json!({"two_step_required": true, "password": "owner password 1", "code": recovery[1]}))).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({"two_step_required": true, "without": ["anna", "bea"]})));
+    for (token, expected) in [(&anna, StatusCode::UNAUTHORIZED), (&owner, StatusCode::OK), (&owner2, StatusCode::OK)] {
+        let (st, _) = call(app, Method::GET, "/auth/me", Some(token), None).await;
+        assert_eq!(st, expected);
+    }
+
+    // Anna sets it up on her way in; the password alone opens nothing.
+    let (st, _) = login("anna", "wrong").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, v) = login("anna", "a long password 1").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(v["setup_two_factor"] == true && v.get("token").is_none(), "{v}");
+    let ticket = s(&v, "ticket");
+    let (st, _) = call(app, Method::POST, "/auth/login/code", None, Some(json!({"ticket": ticket, "code": "000000"}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "a setup ticket is not a code ticket");
+    let (st, _) = call(app, Method::POST, "/auth/login/setup", None, Some(json!({"ticket": format!("{ticket}x")}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = call(app, Method::POST, "/auth/login/setup", None, Some(json!({"ticket": ticket}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let hers = unbase32(&s(&v, "secret"));
+    let finish = |code: String| call(app, Method::POST, "/auth/login/setup/finish", None, Some(json!({"ticket": ticket, "code": code})));
+    let (st, _) = finish("000000".into()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = finish(code(&hers, 0)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["recovery_codes"].as_array().unwrap().len(), 10);
+    let anna = s(&v, "token");
+    let (st, _) = call(app, Method::GET, "/auth/me", Some(&anna), None).await;
+    assert_eq!(st, StatusCode::OK);
+    for uri in ["/auth/login/setup", "/auth/login/setup/finish"] {
+        let (st, _) = call(app, Method::POST, uri, None, Some(json!({"ticket": ticket, "code": code(&hers, 1)}))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "the ticket cannot replace what she set up");
+    }
+    let (_, v) = login("anna", "a long password 1").await;
+    assert_eq!(v["two_factor"], true, "{v}");
+
+    // She cannot turn it off; a manager who resets it signs her out.
+    let (_, v) = call(app, Method::GET, "/auth/security", Some(&anna), None).await;
+    assert_eq!(v["two_factor_required"], true, "{v}");
+    let (st, v) = call(app, Method::POST, "/auth/2fa/disable", Some(&anna), Some(json!({"password": "a long password 1", "code": code(&hers, 1)}))).await;
+    assert_eq!((st, v["error"]["id"].as_str()), (StatusCode::FORBIDDEN, Some("HD-1012")), "{v}");
+    let (_, v) = call(app, Method::GET, "/users", Some(&owner2), None).await;
+    let anna_id = s(v.as_array().unwrap().iter().find(|u| u["username"] == "anna").unwrap(), "id");
+    let (st, v) = call(app, Method::PATCH, &format!("/users/{anna_id}"), Some(&owner2), Some(json!({"two_factor": false}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = login("anna", "a long password 1").await;
+    assert_eq!(v["setup_two_factor"], true, "{v}");
+
+    // Off again: a password is enough for whoever has not set it up.
+    let (st, v) = call(app, Method::PUT, "/auth/policy", Some(&owner2),
+        Some(json!({"two_step_required": false, "password": "owner password 1", "code": recovery[2]}))).await;
+    assert_eq!((st, v["two_step_required"].as_bool()), (StatusCode::OK, Some(false)), "{v}");
+    let (_, v) = login("bea", "a long password 1").await;
+    assert!(v["token"].is_string(), "{v}");
+    let (_, v) = call(app, Method::GET, "/auth/security/log", Some(&owner2), None).await;
+    let actions: Vec<&str> = v.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    assert!(actions.contains(&"auth.two_step_required.on") && actions.contains(&"auth.two_step_required.off"), "{actions:?}");
+}

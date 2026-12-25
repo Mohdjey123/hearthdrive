@@ -11,7 +11,8 @@
 //! gets the folder, and people added to the group later get it as well.
 //!
 //! Anyone who may open a file may comment on it. Authors can delete their
-//! comments; owners and administrators can delete any.
+//! comments; owners and administrators can delete any they see. A private
+//! comment is seen only by its author and the people chosen for it.
 
 use super::audit;
 use super::files::RootSummary;
@@ -22,8 +23,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use nexus_common::NexusError;
+use nexus_common::events::Event;
 use nexus_common::types::StorageRoot;
-use nexus_database::{Comment, FolderAccess, Group, SharedFolder};
+use nexus_database::{Comment, FolderAccess, Group, NewComment, SharedFolder};
 use nexus_security::{Action, role_allows};
 use nexus_storage::paths;
 use serde::{Deserialize, Serialize};
@@ -453,12 +455,45 @@ pub async fn delete_group(State(s): State<SharedState>, user: AuthUser, Path(id)
 
 // -- comments ---------------------------------------------------------------
 
+/// Someone who can be shown a private comment.
+#[derive(Serialize)]
+pub struct Reader {
+    /// `user:<id>`, `group:<id>` or `device:<id>`.
+    member: String,
+    /// "person", "group" or "device".
+    kind: &'static str,
+    name: String,
+}
+
 #[derive(Serialize)]
 pub struct CommentView {
     #[serde(flatten)]
     comment: Comment,
     /// The caller may delete it.
     can_delete: bool,
+    /// Written through a review link, by someone without an account.
+    guest: bool,
+    /// Who else sees it, when it is private; empty for its author alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_to: Option<Vec<String>>,
+}
+
+/// Who the caller is in a private comment's list.
+async fn identities(s: &AppState, user: &AuthUser) -> Result<Vec<String>, NexusError> {
+    Ok(match (&user.device_id, &user.user_id) {
+        (Some(device), _) => vec![format!("device:{device}")],
+        (None, Some(id)) => {
+            let groups = s.db.groups_of_user(id).await?.into_iter().map(|g| format!("group:{g}"));
+            std::iter::once(format!("user:{id}")).chain(groups).collect()
+        }
+        (None, None) => vec![],
+    })
+}
+
+/// Private comments are for their author and the people chosen, and nobody
+/// else: owners and administrators are not told of them either.
+fn may_see(user: &AuthUser, who: &[String], c: &Comment) -> bool {
+    c.author_key == user.owner_key() || c.audience().is_none_or(|list| list.iter().any(|m| who.contains(m)))
 }
 
 fn can_delete(user: &AuthUser, c: &Comment) -> bool {
@@ -473,24 +508,108 @@ async fn readable_file(s: &AppState, user: &AuthUser, id: &str) -> ApiResult<nex
     Ok(file)
 }
 
+impl Directory {
+    /// Names of who sees a private comment.
+    fn names(&self, audience: &[String]) -> Vec<String> {
+        audience
+            .iter()
+            .filter_map(|m| match m.strip_prefix("group:") {
+                Some(id) => self.groups.get(id).map(|g| g.name.clone()),
+                None => self.find(m).map(|(_, e)| e.0.clone()),
+            })
+            .collect()
+    }
+}
+
+fn comment_view(user: &AuthUser, dir: Option<&Directory>, comment: Comment) -> CommentView {
+    let audience = comment.audience();
+    CommentView {
+        can_delete: can_delete(user, &comment),
+        guest: comment.share_id.is_some(),
+        visible_to: audience.map(|a| dir.map(|d| d.names(&a)).unwrap_or_default()),
+        comment,
+    }
+}
+
 /// `GET /files/{id}/comments`
 pub async fn comments(State(s): State<SharedState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Vec<CommentView>>> {
     let file = readable_file(&s, &user, &id).await?;
-    Ok(Json(
-        s.db.comments_of(&file.id)
-            .await?
-            .into_iter()
-            .map(|comment| CommentView { can_delete: can_delete(&user, &comment), comment })
-            .collect(),
-    ))
+    let mut list = s.db.comments_of(&file.id).await?;
+    let dir = if list.iter().any(|c| c.visible_to.is_some()) {
+        let who = identities(&s, &user).await?;
+        list.retain(|c| may_see(&user, &who, c));
+        Some(Directory::load(&s).await?)
+    } else {
+        None
+    };
+    Ok(Json(list.into_iter().map(|c| comment_view(&user, dir.as_ref(), c)).collect()))
+}
+
+/// The people, groups and devices that may open a file, without the caller.
+async fn readers(s: &AppState, user: &AuthUser, file: &nexus_common::types::FileEntry) -> ApiResult<Vec<Reader>> {
+    let own = identities(s, user).await?;
+    let mut out = Vec::new();
+    let mut can_open = HashSet::new();
+    for person in s.db.list_users().await? {
+        let (id, name) = (person.id.clone(), person.username.clone());
+        if AuthUser::person(person).with_shared(s).await?.may(&file.root_id, &file.relative_path, Need::Read) {
+            can_open.insert(id.clone());
+            out.push(Reader { member: format!("user:{id}"), kind: "person", name });
+        }
+    }
+    // Groups by name only for those who are in them or manage them.
+    let manager = require_manager(user).is_ok();
+    for g in s.db.list_groups().await? {
+        let member = format!("group:{}", g.id);
+        if (manager || own.contains(&member)) && g.members.iter().any(|u| can_open.contains(u)) {
+            out.push(Reader { member, kind: "group", name: g.name });
+        }
+    }
+    let hidden = super::storage::hidden_from_devices(s).await.contains(&file.root_id);
+    for d in s.db.list_peer_devices().await? {
+        let as_device = AuthUser {
+            user_id: None,
+            username: d.name.clone(),
+            role: d.role,
+            local: false,
+            allowed_roots: d.allowed_root_list(),
+            device_id: Some(d.id.clone()),
+            shared: Vec::new(),
+            via_token: false,
+        };
+        if !hidden && d.blocked_at.is_none() && as_device.with_shared(s).await?.may(&file.root_id, &file.relative_path, Need::Read) {
+            out.push(Reader { member: format!("device:{}", d.id), kind: "device", name: d.name });
+        }
+    }
+    // Someone on a paired device may choose the others there; people here
+    // always see what they write themselves.
+    out.retain(|r| user.device_id.is_some() || !(r.kind == "person" && own.contains(&r.member)));
+    Ok(out)
+}
+
+#[derive(Serialize)]
+pub struct Audience {
+    /// Who a private comment can be for.
+    readers: Vec<Reader>,
+    /// Review links to the file: their guests see ordinary comments.
+    review_links: i64,
+}
+
+/// `GET /files/{id}/comments/audience`: who sees comments on a file.
+pub async fn audience(State(s): State<SharedState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Audience>> {
+    let file = readable_file(&s, &user, &id).await?;
+    Ok(Json(Audience { readers: readers(&s, &user, &file).await?, review_links: s.db.review_links_of(&file.id).await? }))
 }
 
 #[derive(Deserialize)]
-pub struct NewComment {
+pub struct NewCommentBody {
     body: String,
     /// The moment of a video it is about.
     #[serde(default)]
     at_ms: Option<i64>,
+    /// Private: only for these (see [`Reader`]) and its author.
+    #[serde(default)]
+    visible_to: Option<Vec<String>>,
 }
 
 /// `POST /files/{id}/comments`
@@ -498,7 +617,7 @@ pub async fn add_comment(
     State(s): State<SharedState>,
     user: AuthUser,
     Path(id): Path<String>,
-    Json(req): Json<NewComment>,
+    Json(req): Json<NewCommentBody>,
 ) -> ApiResult<(StatusCode, Json<CommentView>)> {
     let file = readable_file(&s, &user, &id).await?;
     let body = req.body.trim();
@@ -511,9 +630,40 @@ pub async fn add_comment(
     if req.at_ms.is_some_and(|t| t < 0) {
         return Err(NexusError::invalid("Give a moment in milliseconds").into());
     }
-    let comment = s.db.add_comment(&file.id, &file.root_id, &user.username, &user.owner_key(), body, req.at_ms).await?;
-    audit(&s, &user, "comment.added", Some(&file.relative_path)).await;
-    Ok((StatusCode::CREATED, Json(CommentView { can_delete: true, comment })))
+    let audience = match req.visible_to {
+        Some(mut list) => {
+            list.sort();
+            list.dedup();
+            let known: HashSet<String> = readers(&s, &user, &file).await?.into_iter().map(|r| r.member).collect();
+            if list.iter().any(|m| !known.contains(m)) {
+                return Err(NexusError::invalid("Choose people who may open this file").into());
+            }
+            Some(list)
+        }
+        None => None,
+    };
+    let comment = s
+        .db
+        .add_comment(&NewComment {
+            file_id: &file.id,
+            root_id: &file.root_id,
+            author: &user.username,
+            author_key: &user.owner_key(),
+            body,
+            at_ms: req.at_ms,
+            share_id: None,
+            visible_to: audience.as_deref(),
+        })
+        .await?;
+    // A private comment is not in the log, nor told to every window.
+    let dir = if audience.is_none() {
+        audit(&s, &user, "comment.added", Some(&file.relative_path)).await;
+        s.events.emit(Event::CommentAdded { root_id: file.root_id, path: file.relative_path, file_id: file.id, author: user.username.clone() });
+        None
+    } else {
+        Some(Directory::load(&s).await?)
+    };
+    Ok((StatusCode::CREATED, Json(comment_view(&user, dir.as_ref(), comment))))
 }
 
 /// `DELETE /files/{id}/comments/{comment}`
@@ -524,7 +674,7 @@ pub async fn remove_comment(
 ) -> ApiResult<StatusCode> {
     let file = readable_file(&s, &user, &id).await?;
     let comment = s.db.get_comment(&comment_id).await?;
-    if comment.file_id != file.id {
+    if comment.file_id != file.id || !may_see(&user, &identities(&s, &user).await?, &comment) {
         return Err(NexusError::NotFound("Comment".into()).into());
     }
     if !can_delete(&user, &comment) {

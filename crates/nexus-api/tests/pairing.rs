@@ -1637,3 +1637,103 @@ async fn videos_play_in_qualities_and_get_small_copies() {
     assert_eq!(v["on"], false);
     assert!(made.exists());
 }
+
+#[tokio::test]
+async fn one_history_across_all_devices() {
+    let a = node("Studio").await;
+    let b = node("Laptop").await;
+    for (n, dir) in [(&a, "films"), (&b, "sound")] {
+        std::fs::create_dir_all(n.storage.path().join(dir)).unwrap();
+        n.add_root(&n.storage.path().join(dir)).await;
+    }
+    b.pair_with(&a).await;
+    let (_, me) = a.call(Method::POST, "/users", Some(json!({"username": "guest", "password": "guest-password", "role": "editor"}))).await;
+    assert_eq!(me["username"], "guest");
+    let (_, here) = a.call(Method::GET, "/storage/roots", None).await;
+    let (_, roots) = b.call(Method::GET, "/storage/roots", None).await;
+    let sound = roots[0]["id"].as_str().unwrap().to_string();
+    let limits = json!({"allowed_roots": [here[0]["id"], sound]});
+    let (s, v) = a.call(Method::PATCH, &format!("/users/{}", me["id"].as_str().unwrap()), Some(limits)).await;
+    assert_eq!(s, 200, "{v}");
+    let g = a.login("guest", "guest-password").await;
+
+    // The guest works on Laptop from Studio: Laptop writes down their name.
+    let proxy = format!("/peers/{}/proxy", b.device_id());
+    let (s, v) = g.call(Method::POST, &format!("{proxy}/files/folder"), Some(json!({"root_id": sound, "path": "", "name": "Takes"}))).await;
+    assert_eq!(s, 201, "{v}");
+
+    let (s, v) = a.call(Method::GET, "/history?limit=200", None).await;
+    assert_eq!(s, 200, "{v}");
+    let entries = v["entries"].as_array().unwrap().clone();
+    let from = |name: &str| entries.iter().filter(|e| e["device"] == name).count();
+    assert!(from("Studio") > 1 && from("Laptop") > 1, "{v}");
+    assert!(v["devices"].as_array().unwrap().iter().all(|d| d["state"] == "ok"), "{v}");
+    // A device paired as an editor learns about files, not about sign-ins.
+    let sees = |v: &Value, name: &str| v["devices"].as_array().unwrap().iter().find(|d| d["name"] == name).unwrap()["sees"].clone();
+    assert_eq!((sees(&v, "Studio"), sees(&v, "Laptop")), (json!("all"), json!("files")));
+    assert!(entries.iter().any(|e| e["device"] == "Laptop" && e["action"] == "storage.root.added"), "{v}");
+    assert!(!entries.iter().any(|e| e["device"] == "Laptop" && e["action"].as_str().unwrap().starts_with("device.")), "{v}");
+    let times: Vec<i64> = entries.iter().map(|e| e["timestamp"].as_i64().unwrap()).collect();
+    assert!(times.windows(2).all(|w| w[0] >= w[1]), "newest first: {times:?}");
+    let made = entries.iter().find(|e| e["action"] == "folder.created" && e["device"] == "Laptop").expect("the folder on Laptop");
+    assert!(made["username"].as_str().unwrap().contains("guest"), "{made}");
+
+    // Page by page, nothing is skipped or shown twice.
+    let mut paged: Vec<String> = Vec::new();
+    let mut next = String::new();
+    loop {
+        let (_, v) = a.call(Method::GET, &format!("/history?limit=3{next}"), None).await;
+        let list = v["entries"].as_array().unwrap();
+        paged.extend(list.iter().map(|e| e["id"].as_str().unwrap().to_string()));
+        if v["more"] == false {
+            break;
+        }
+        let last = list.last().unwrap();
+        next = format!("&after_time={}&after_id={}", last["timestamp"], last["id"].as_str().unwrap());
+    }
+    let all: Vec<String> = entries.iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(paged, all);
+
+    // Searched by what people read, by kind, and by device.
+    let (_, v) = a.call(Method::GET, "/history?q=created%20folder", None).await;
+    let found = v["entries"].as_array().unwrap();
+    assert!(found.iter().any(|e| e["id"] == made["id"]), "{v}");
+    assert!(found.len() < entries.len());
+    let (_, v) = a.call(Method::GET, "/history?kinds=folder.,file.", None).await;
+    assert!(v["entries"].as_array().unwrap().iter().all(|e| e["action"].as_str().unwrap().starts_with('f')), "{v}");
+    let (_, v) = a.call(Method::GET, &format!("/history?device={}", b.device_id()), None).await;
+    assert!(v["entries"].as_array().unwrap().iter().all(|e| e["device"] == "Laptop"), "{v}");
+    assert_eq!(v["devices"].as_array().unwrap().len(), 1);
+    let (s, _) = a.call(Method::GET, "/history?kinds=a%25", None).await;
+    assert_eq!(s, 400);
+
+    // The guest sees what they did themselves, here and there.
+    let (s, v) = g.call(Method::GET, "/history?limit=200", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["devices"].as_array().unwrap().iter().all(|d| d["state"] == "ok"), "{v}");
+    assert_eq!((sees(&v, "Studio"), sees(&v, "Laptop")), (json!("own"), json!("own")));
+    let own = v["entries"].as_array().unwrap();
+    assert!(own.iter().any(|e| e["id"] == made["id"]), "{v}");
+    assert!(own.iter().all(|e| e["username"].as_str().is_some_and(|n| n.contains("guest"))), "{v}");
+
+    // As a file, fetched once.
+    let (s, v) = a.call(Method::POST, "/history/export", Some(json!({"format": "csv", "q": "folder"}))).await;
+    assert_eq!((s, v["cut"].as_bool()), (200, Some(false)), "{v}");
+    let url = format!("{}{}", a.base.trim_end_matches("/api/v1"), v["url"].as_str().unwrap());
+    let res = reqwest::get(&url).await.unwrap();
+    assert!(res.headers()["content-disposition"].to_str().unwrap().contains("hearthdrive-history-"));
+    let text = res.text().await.unwrap();
+    assert!(text.contains("\"Laptop\"") && text.contains("\"Created folder\"") && text.contains("Takes"), "{text}");
+    assert_eq!(text.lines().count() as u64, 1 + v["entries"].as_u64().unwrap());
+    assert_eq!(reqwest::get(&url).await.unwrap().status().as_u16(), 404);
+    let (s, _) = a.call(Method::POST, "/history/export", Some(json!({"format": "exe"}))).await;
+    assert_eq!(s, 400);
+
+    // A device that cannot be asked is named, and the rest still comes.
+    let id = b.device_id().to_string();
+    a.state.db.mark_peer_offline(&id).await.unwrap();
+    let (_, v) = a.call(Method::GET, "/history", None).await;
+    let asked = v["devices"].as_array().unwrap().iter().find(|d| d["id"] == id.as_str()).unwrap();
+    assert_eq!(asked["state"], "offline", "{v}");
+    assert!(v["entries"].as_array().unwrap().iter().all(|e| e["device"] == "Studio"));
+}

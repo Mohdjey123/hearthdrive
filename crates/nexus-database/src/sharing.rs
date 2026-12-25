@@ -81,7 +81,36 @@ pub struct Comment {
     pub created_at: i64,
     /// The moment of a video it is about.
     pub at_ms: Option<i64>,
+    /// The review link it came through: its author is a guest.
+    #[serde(skip)]
+    pub share_id: Option<String>,
+    /// Private: a JSON list of who may see it, besides its author.
+    #[serde(skip)]
+    pub visible_to: Option<String>,
 }
+
+impl Comment {
+    /// Who a private comment is for; `None` for an ordinary one. A damaged
+    /// list lets nobody but its author in.
+    pub fn audience(&self) -> Option<Vec<String>> {
+        self.visible_to.as_deref().map(|v| serde_json::from_str(v).unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewComment<'a> {
+    pub file_id: &'a str,
+    pub root_id: &'a str,
+    pub author: &'a str,
+    pub author_key: &'a str,
+    pub body: &'a str,
+    pub at_ms: Option<i64>,
+    pub share_id: Option<&'a str>,
+    /// Private, for these (and its author) only.
+    pub visible_to: Option<&'a [String]>,
+}
+
+const COMMENT_COLUMNS: &str = "id, file_id, root_id, author, author_key, body, created_at, at_ms, share_id, visible_to";
 
 type FolderRow = (String, String, String, String, String, i64);
 type MemberRow = (String, String, String, i64);
@@ -256,51 +285,76 @@ impl Database {
 
     // -- comments -------------------------------------------------------------
 
-    pub async fn add_comment(&self, file_id: &str, root_id: &str, author: &str, author_key: &str, body: &str, at_ms: Option<i64>) -> Result<Comment> {
+    pub async fn add_comment(&self, c: &NewComment<'_>) -> Result<Comment> {
         let comment = Comment {
             id: new_id(),
-            file_id: file_id.into(),
-            root_id: root_id.into(),
-            author: author.into(),
-            author_key: author_key.into(),
-            body: body.into(),
+            file_id: c.file_id.into(),
+            root_id: c.root_id.into(),
+            author: c.author.into(),
+            author_key: c.author_key.into(),
+            body: c.body.into(),
             created_at: now_ms(),
-            at_ms,
+            at_ms: c.at_ms,
+            share_id: c.share_id.map(Into::into),
+            visible_to: c.visible_to.map(serde_json::to_string).transpose().map_err(NexusError::internal)?,
         };
-        sqlx::query(
-            "INSERT INTO file_comments (id, file_id, root_id, author, author_key, body, created_at, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&comment.id)
-        .bind(&comment.file_id)
-        .bind(&comment.root_id)
-        .bind(&comment.author)
-        .bind(&comment.author_key)
-        .bind(&comment.body)
-        .bind(comment.created_at)
-        .bind(comment.at_ms)
-        .execute(&self.writer)
-        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO file_comments ({COMMENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")))
+            .bind(&comment.id)
+            .bind(&comment.file_id)
+            .bind(&comment.root_id)
+            .bind(&comment.author)
+            .bind(&comment.author_key)
+            .bind(&comment.body)
+            .bind(comment.created_at)
+            .bind(comment.at_ms)
+            .bind(&comment.share_id)
+            .bind(&comment.visible_to)
+            .execute(&self.writer)
+            .await?;
         Ok(comment)
     }
 
+    /// Every comment on a file, private ones too: callers leave out what
+    /// the person asking may not see.
     pub async fn comments_of(&self, file_id: &str) -> Result<Vec<Comment>> {
-        Ok(sqlx::query_as::<_, Comment>(
-            "SELECT id, file_id, root_id, author, author_key, body, created_at, at_ms FROM file_comments \
-             WHERE file_id = ? ORDER BY created_at, id",
-        )
+        Ok(sqlx::query_as::<_, Comment>(sqlx::AssertSqlSafe(format!(
+            "SELECT {COMMENT_COLUMNS} FROM file_comments WHERE file_id = ? ORDER BY created_at, id"
+        )))
         .bind(file_id)
         .fetch_all(&self.pool)
         .await?)
     }
 
+    /// What the guests of a review link see: its own comments, and the
+    /// ordinary ones people here wrote since `since`. Never private ones,
+    /// nor those of another link's guests.
+    pub async fn comments_for_review(&self, file_id: &str, share_id: &str, since: i64) -> Result<Vec<Comment>> {
+        Ok(sqlx::query_as::<_, Comment>(sqlx::AssertSqlSafe(format!(
+            "SELECT {COMMENT_COLUMNS} FROM file_comments WHERE file_id = ? AND visible_to IS NULL \
+             AND (share_id = ? OR (share_id IS NULL AND created_at >= ?)) ORDER BY created_at, id"
+        )))
+        .bind(file_id)
+        .bind(share_id)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Comments a review link's guests wrote, and how many of them since `since`.
+    pub async fn review_comments_since(&self, share_id: &str, since: i64) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as("SELECT COUNT(*), COUNT(CASE WHEN created_at >= ? THEN 1 END) FROM file_comments WHERE share_id = ?")
+            .bind(since)
+            .bind(share_id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     pub async fn get_comment(&self, id: &str) -> Result<Comment> {
-        sqlx::query_as::<_, Comment>(
-            "SELECT id, file_id, root_id, author, author_key, body, created_at, at_ms FROM file_comments WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| NexusError::NotFound("Comment".into()))
+        sqlx::query_as::<_, Comment>(sqlx::AssertSqlSafe(format!("SELECT {COMMENT_COLUMNS} FROM file_comments WHERE id = ?")))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| NexusError::NotFound("Comment".into()))
     }
 
     pub async fn delete_comment(&self, id: &str) -> Result<()> {

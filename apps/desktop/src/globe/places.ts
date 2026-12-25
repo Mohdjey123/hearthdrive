@@ -36,41 +36,31 @@ export function degreesApart(a: { lat: number; lon: number }, b: { lat: number; 
   return Math.acos(Math.min(1, Math.max(-1, c))) / RAD
 }
 
-/** The point `far` degrees from `from`, in the direction `turn` (degrees from north). */
-function away(from: { lat: number; lon: number }, far: number, turn: number) {
-  const [lat, d, t] = [from.lat * RAD, far * RAD, turn * RAD]
-  const lat2 = Math.asin(Math.sin(lat) * Math.cos(d) + Math.cos(lat) * Math.sin(d) * Math.cos(t))
-  const lon2 = from.lon * RAD + Math.atan2(Math.sin(t) * Math.sin(d) * Math.cos(lat), Math.cos(d) - Math.sin(lat) * Math.sin(lat2))
-  return { lat: lat2 / RAD, lon: ((lon2 / RAD + 540) % 360) - 180 }
-}
-
 export interface Placed {
   device: Device
   /** Where it is, as far as is known. */
   spot: Spot
-  /** Where it is drawn: devices in one place are spread around it. */
+  /** Where it is drawn: devices in one place share one spot. */
   lat: number
   lon: number
+  /** Drawn at the spot of a device before it. */
+  shares: boolean
 }
 
-/** Closer than this, two devices would be drawn on top of each other. */
-const TOGETHER = 4
+/** Closer than this (about 50 km), devices are in one place. */
+const TOGETHER = 0.5
 
 /** Puts this device and its paired ones on the globe. */
 export function placeAll(devices: Device[]): Placed[] {
   const me = devices.find((d) => d.is_local)
   if (!me) return []
   const here: Spot = spotOf(me) ?? { ...ownSpot(), by: 'guess' }
-  const out: Placed[] = [{ device: me, spot: here, lat: here.lat, lon: here.lon }]
+  const out: Placed[] = [{ device: me, spot: here, lat: here.lat, lon: here.lon, shares: false }]
   const peers = devices.filter((d) => !d.is_local).sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))
   for (const device of peers) {
     const spot: Spot = spotOf(device) ?? { ...here, by: 'guess' }
-    let at = { lat: spot.lat, lon: spot.lon }
-    // Around the place in a widening circle until there is room.
-    for (let n = 0; n < 60 && out.some((o) => degreesApart(o, at) < TOGETHER); n++) {
-      at = away(spot, 8 + Math.floor(n / 6) * 5, 62 + n * 63)
-    }
-    out.push({ device, spot, ...at })
+    const there = out.find((o) => !o.shares && degreesApart(o, spot) < TOGETHER)
+    out.push({ device, spot, lat: (there ?? spot).lat, lon: (there ?? spot).lon, shares: !!there })
   }
   return out
 }

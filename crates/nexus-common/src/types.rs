@@ -270,7 +270,7 @@ pub struct DeletedFile {
     pub deleted_by: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, Deserialize)]
 pub struct ActivityEntry {
     pub id: String,
     pub action: String,

@@ -207,6 +207,10 @@ pub async fn update(
     }
     if req.two_factor == Some(false) && super::security::two_factor_on(&s, &id).await? {
         s.db.disable_totp(&id).await?;
+        // Where it is required, they set it up again when they come back.
+        if super::security::two_step_required(&s).await? {
+            s.db.end_one_step_sessions(Some(&id)).await?;
+        }
         audit(&s, &user, "user.2fa.reset", Some(&target.username)).await;
     }
     Ok(Json(view(&s, &id).await?))

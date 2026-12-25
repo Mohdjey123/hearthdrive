@@ -3,16 +3,22 @@ Firefox and WebKit, at phone, tablet and desktop sizes, light and dark.
 Records console errors, page crashes, failed API calls, sideways scrolling,
 and text such as "undefined" or "NaN" showing on screen.
 
-    python -P qa/ui_sweep.py [--quick]
+    python -P qa/ui_sweep.py [--quick] [--only sign-in,menu,away,clicks,together,pages]
 
 Runs against two paired demo nodes it starts itself. Screenshots and
 qa/out/<run>/ui-results.json go to the run folder.
 """
 from __future__ import annotations
 
+import base64
+import contextlib
 import datetime as dt
+import hashlib
+import hmac
 import json
 import re
+import sqlite3
+import struct
 import sys
 import time
 from pathlib import Path
@@ -24,6 +30,7 @@ from lib import PASSWORD, Node, Report, free_port, fresh_copy, pair, scan_logs, 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 QUICK = '--quick' in sys.argv
+ONLY = set(sys.argv[sys.argv.index('--only') + 1].split(',')) if '--only' in sys.argv else None
 RUN = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
 OUT = Path(__file__).resolve().parent / 'out' / f'ui-{RUN}'
 SHOTS = OUT / 'shots'
@@ -31,7 +38,7 @@ SHOTS.mkdir(parents=True, exist_ok=True)
 R = Report()
 
 PAGES = ['overview', 'globe', 'files', 'photos', 'media', 'documents', 'duplicates', 'automation', 'plugins', 'storage', 'health',
-         'devices', 'sync', 'copies', 'backups', 'backup', 'shares', 'transfers', 'settings', 'terminal']
+         'devices', 'sync', 'copies', 'backups', 'backup', 'shares', 'transfers', 'history', 'settings', 'terminal']
 VIEWPORTS = {
     'phone-small': (360, 740, True),
     'phone': (412, 915, True),
@@ -40,6 +47,10 @@ VIEWPORTS = {
     'desktop': (1920, 1080, False),
 }
 BAD_TEXT = re.compile(r'\b(undefined|NaN|\[object Object\]|Infinity)\b|null null')
+
+
+def want(part: str) -> bool:
+    return ONLY is None or part in ONLY
 
 
 def shell_script(token: str, shell: str) -> str:
@@ -72,7 +83,8 @@ def setup_nodes(work: Path):
     (data_b / 'Shared').mkdir(parents=True, exist_ok=True)
     (data_b / 'Docs').mkdir(parents=True, exist_ok=True)
     (data_b / 'Shared' / 'b.txt').write_text('b')
-    a = Node('Desk', free_port(), work)
+    # A relay nobody answers at: links can be made, and nothing leaves this computer.
+    a = Node('Desk', free_port(), work, {'NEXUS_RELAY': 'https://127.0.0.1:9/'})
     b = Node('Laptop', free_port(), work)
     try:
         a.start().setup()
@@ -406,6 +418,10 @@ def interactions(p, a: Node, b: Node, root: str):
             assert spot('Desk').get_attribute('aria-label') == 'Desk, This computer'
             assert spot('Laptop').get_attribute('aria-label') == 'Laptop, Connected'
             assert '1 of 1 device connected' in page.inner_text('body')
+            # Both are in this time zone's city: one light, their names beside it.
+            assert 'share one light' in page.inner_text('body')
+            (x1, y1), (x2, y2) = middle(spot('Desk')), middle(spot('Laptop'))
+            assert abs(x1 - x2) < 220 and abs(y1 - y2) < 160, f'devices in one city are drawn far apart: {(x1, y1)} and {(x2, y2)}'
             page.wait_for_timeout(1800)
             page.screenshot(path=str(SHOTS / 'globe.png'))
             assert not errors, errors
@@ -515,29 +531,197 @@ def interactions(p, a: Node, b: Node, root: str):
         browser.close()
 
 
+def authenticator_code(secret: str) -> str:
+    """What an authenticator app shows for this key now."""
+    key = base64.b32decode(secret.replace(' ', '') + '=' * (-len(secret.replace(' ', '')) % 8))
+    h = hmac.new(key, struct.pack('>Q', int(time.time()) // 30), hashlib.sha1).digest()
+    at = h[-1] & 15
+    return f'{(struct.unpack(">I", h[at:at + 4])[0] & 0x7fffffff) % 1_000_000:06}'
+
+
+def together(p, a: Node, b: Node, root: str, c: Node):
+    """Review links, private comments, one history, two-step sign-in for
+    everyone, and three devices in one city. `c` ends up paired with `a`."""
+    browser = p.chromium.launch(channel='msedge')
+    errors: list[str] = []
+
+    def open_at(node, where='', token=None, size=(1366, 768)):
+        ctx = browser.new_context(viewport=dict(zip(('width', 'height'), size)), accept_downloads=True)
+        if token:
+            ctx.add_init_script(shell_script(token, 'desktop'))
+        page = ctx.new_page()
+        page.set_default_timeout(10000)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto(f'{node.base}/{where}')
+        page.wait_for_load_state('networkidle')
+        return page
+
+    def pick(page, name):
+        page.goto(f'{a.base}/#/files?root={root}&path=Documents')
+        page.get_by_text(name, exact=True).first.click()
+
+    try:
+        page = open_at(a, '#/files', a.token)
+        with R.check('ui', 'review link: made in the share dialog, listed under Sharing', 'happy'):
+            pick(page, 'invoice.pdf')
+            page.get_by_role('button', name='Share a link').click()
+            dialog = page.get_by_role('dialog')
+            dialog.get_by_role('button', name=re.compile('To review it')).click()
+            assert not dialog.get_by_text('Downloads', exact=True).count(), 'a review link has no download limit'
+            dialog.get_by_text('Show the comments already on this file').click()
+            page.screenshot(path=str(SHOTS / 'review-dialog.png'))
+            dialog.get_by_role('button', name=re.compile('Create|Make')).click()
+            dialog.get_by_text(re.compile('comment without an account')).wait_for()
+            page.screenshot(path=str(SHOTS / 'review-made.png'))
+            link = next(s for s in a.call('GET', '/shares') if s['filename' if 'filename' in s else 'name'] == 'invoice.pdf')
+            assert link['review'] and not link['can_download'], link
+            page.goto(f'{a.base}/#/shares')
+            page.get_by_text('Review', exact=True).first.wait_for()
+            assert 'no comments yet' in page.inner_text('body')
+            assert not errors, errors
+        with R.check('ui', 'comments: a guest\'s is marked, and a private one shows only to its people', 'happy'):
+            f = next(i for i in a.call('GET', f'/files?root_id={root}&path=Documents')['items'] if i['filename'] == 'invoice.pdf')
+            a.call('POST', '/users', {'username': 'viewer2', 'password': PASSWORD, 'role': 'viewer'})
+            with contextlib.closing(sqlite3.connect(a.dir / 'nexus.db', timeout=20)) as db, db:
+                # What the page of a review link does (qa/link_page.py and the Rust tests go that way).
+                db.execute('INSERT INTO file_comments (id, file_id, root_id, author, author_key, body, created_at, share_id) VALUES (?,?,?,?,?,?,?,?)',
+                           ('guest1', f['id'], root, 'Ana', 'guest:x', 'The total looks wrong', int(time.time() * 1000), link['id']))
+            page.reload()
+            page.get_by_text('1 comment through it').wait_for()
+            page.get_by_role('button', name='Open the file and its comments').click()
+            page.get_by_text('The total looks wrong').wait_for()
+            page.get_by_text('Guest', exact=True).wait_for()
+            box = page.get_by_placeholder(re.compile('comment', re.I)).last
+            box.fill('Between us: ask the supplier')
+            page.get_by_text(re.compile('people without an account who open it see this comment too')).wait_for()
+            page.get_by_label('Who sees it').select_option('some')
+            page.get_by_label('viewer1').check()
+            page.screenshot(path=str(SHOTS / 'private-comment.png'))
+            page.get_by_role('button', name=re.compile('^(Post|Comment|Send)')).last.click()
+            page.get_by_text('owner, viewer1', exact=True).wait_for()
+            page.screenshot(path=str(SHOTS / 'comments.png'))
+            sees = lambda who: 'Between us: ask the supplier' in json.dumps(a.call('GET', f'/files/{f["id"]}/comments', token=a.login(who, PASSWORD)))
+            assert sees('viewer1') and not sees('viewer2')
+            assert not errors, errors
+        with R.check('ui', 'history: both devices in one list, narrowed, and saved as a file', 'happy') as check:
+            page.goto(f'{a.base}/#/history')
+            rows = page.get_by_role('list', name='History').get_by_role('listitem')
+            rows.first.wait_for()
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(SHOTS / 'history.png'))
+            body = page.inner_text('main')
+            assert 'Desk' in body and 'Laptop' in body, body[:500]
+            page.get_by_label('Search the history').fill('invoice')
+            page.wait_for_timeout(1500)
+            texts = rows.all_inner_texts()
+            assert texts and all('invoice' in t.lower() for t in texts), texts[:4]
+            assert not any('Between us' in t for t in texts)
+            page.get_by_role('button', name='Clear').click()
+            page.get_by_label('Device').select_option(label='Laptop')
+            page.wait_for_timeout(1500)
+            texts = rows.all_inner_texts()
+            assert texts and all('Laptop' in t for t in texts), texts[:4]
+            page.get_by_label('Device').select_option('')
+            page.wait_for_timeout(800)
+            with page.expect_download() as d:
+                page.get_by_role('button', name='Save as CSV').click()
+            saved = Path(d.value.path()).read_text(encoding='utf-8-sig')
+            check.detail = f'{len(saved.splitlines())} lines in {d.value.suggested_filename}'
+            assert d.value.suggested_filename.endswith('.csv') and 'Laptop' in saved and 'Desk' in saved, saved[:300]
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(SHOTS / 'history-narrow.png'))
+            assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth')
+            page.set_viewport_size({'width': 1366, 'height': 768})
+            assert not errors, errors
+        with R.check('ui', 'two-step sign-in for everyone: required in Settings, set up on the way in', 'happy'):
+            c.call('POST', '/users', {'username': 'sam', 'password': PASSWORD, 'role': 'viewer'})
+            own = open_at(c, '#/settings', c.token)
+            own.get_by_text('To require it, first turn it on for yourself').wait_for()
+            assert own.get_by_role('button', name='Require it').is_disabled()
+            secret = c.call('POST', '/auth/2fa/setup', {'password': PASSWORD})['secret']
+            recovery = c.call('POST', '/auth/2fa/enable', {'code': authenticator_code(secret)})['recovery_codes']
+            own.reload()
+            own.get_by_text('Not set up yet: sam.').wait_for()
+            own.get_by_role('button', name='Require it').click()
+            dialog = own.get_by_role('dialog')
+            dialog.get_by_label('Your password').fill(PASSWORD)
+            dialog.get_by_label('Code').fill(recovery[0])
+            own.screenshot(path=str(SHOTS / 'two-step-require.png'))
+            dialog.get_by_role('button', name='Require it').click()
+            own.get_by_text('sam will set it up at the next sign-in.').wait_for()
+            own.get_by_text('Everyone who signs in here has to use it.').wait_for()
+            own.get_by_text('Two-step sign-in for everyone').scroll_into_view_if_needed()
+            own.screenshot(path=str(SHOTS / 'two-step-required.png'))
+            sam = open_at(c)
+            sam.get_by_label(re.compile('user', re.I)).fill('sam')
+            sam.get_by_label(re.compile('password', re.I)).fill(PASSWORD)
+            sam.keyboard.press('Enter')
+            sam.get_by_alt_text('QR code for your authenticator app').wait_for()
+            sam.screenshot(path=str(SHOTS / 'two-step-setup.png'))
+            sam.get_by_label('Code from the app').fill('000000')
+            sam.keyboard.press('Enter')
+            sam.get_by_text(re.compile(r'HD-\d{4}')).wait_for()
+            sam.wait_for_timeout(300)
+            key = sam.locator('span.font-mono.select-all').inner_text()
+            sam.get_by_label('Code from the app').fill(authenticator_code(key))
+            sam.keyboard.press('Enter')
+            sam.get_by_text('Your recovery codes').wait_for()
+            sam.get_by_role('button', name='I have kept them').click()
+            sam.get_by_role('navigation').first.wait_for()
+            own.reload()
+            own.get_by_text('Everyone has set it up.').wait_for()
+            assert not errors, errors
+        with R.check('ui', 'globe: three devices in one city share one light, with no lines between them', 'happy'):
+            pair(a, c)
+            page.goto(f'{a.base}/#/globe')
+            page.reload()
+            page.wait_for_selector('[data-testid=globe][data-ready=true]', timeout=20000)
+            page.wait_for_function("() => [...document.querySelectorAll('[data-testid=globe] button')].filter(b => +b.style.opacity > 0.9).length === 3", timeout=20000)
+            page.wait_for_timeout(2500)
+            page.screenshot(path=str(SHOTS / 'globe-one-city.png'))
+            assert 'share one light' in page.inner_text('body')
+            spots = [page.get_by_test_id('globe').get_by_role('button', name=re.compile(f'^{n}, ')).bounding_box() for n in ('Desk', 'Laptop', 'Studio')]
+            assert max(s['x'] for s in spots) - min(s['x'] for s in spots) < 260, spots
+            assert max(s['y'] for s in spots) - min(s['y'] for s in spots) < 200, spots
+            assert not errors, errors
+    finally:
+        browser.close()
+
+
 def main():
     fresh_copy()
     work = OUT / 'work'
-    a = b = None
+    a = b = third = None
     try:
         a, b, root = setup_nodes(work)
+        third = Node('Studio', free_port(), work)
+        third.start().setup()
         time.sleep(3)
         with sync_playwright() as p:
-            browser_sign_in(p, a)
-            menu(p, a)
-            away(p, a)
-            interactions(p, a, b, root)
-            if QUICK:
+            if want('sign-in'):
+                browser_sign_in(p, a)
+            if want('menu'):
+                menu(p, a)
+            if want('away'):
+                away(p, a)
+            if want('clicks'):
+                interactions(p, a, b, root)
+            if want('together'):
+                together(p, a, b, root, third)
+            if not want('pages'):
+                pass
+            elif QUICK:
                 sweep(p, a, 'chromium', ['phone', 'desktop'], ['light'], True)
             else:
                 sweep(p, a, 'chromium', list(VIEWPORTS), ['light', 'dark'], True)
                 sweep(p, a, 'firefox', ['phone', 'laptop'], ['light'], False)
                 sweep(p, a, 'webkit', ['phone', 'laptop'], ['dark'], False)
     finally:
-        for n in (a, b):
+        for n in (a, b, third):
             if n:
                 n.stop()
-        logs = scan_logs([n for n in (a, b) if n])
+        logs = scan_logs([n for n in (a, b, third) if n])
         (OUT / 'service-log-findings.txt').write_text('\n'.join(logs), encoding='utf-8')
         R.notes.append(f'{len(logs)} warning/error log lines')
         loads = R.metrics.get('page_load_ms', {})
