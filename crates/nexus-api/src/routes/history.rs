@@ -196,7 +196,7 @@ impl Source {
                     Err(e) => {
                         self.asked.state = match &e {
                             // Not known there, or not open to devices yet.
-                            _ if matches!(e.id().as_str(), "HD-9014" | "HD-1005") => "old",
+                            _ if matches!(e.id().as_str(), "HD-9014" | "HD-1005" | "HD-3015") => "old",
                             NexusError::PermissionDenied(_) => "refused",
                             _ => "offline",
                         };
