@@ -724,7 +724,7 @@ function VirtualDrivePanel() {
               {busy ? (
                 <Spinner />
               ) : data.running ? (
-                <Badge tone="accent">Running</Badge>
+                <Badge tone="good">Running</Badge>
               ) : (
                 <Badge tone="warn">Not running</Badge>
               )}

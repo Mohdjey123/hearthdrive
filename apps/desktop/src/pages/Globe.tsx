@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, LocateFixed, Minus, Plus, QrCode } from 'lucide-react'
 import { api, isMobile, thisDevice, type Device, type DeviceActivity } from '../services/api'
 import { subscribe } from '../services/events'
@@ -76,6 +76,9 @@ const SLOTS: ((w: number, h: number) => [number, number])[] = [
   (_, h) => [22, -h / 2],
   (w, h) => [-w - 22, -h / 2],
 ]
+
+/** Space is darker than the app's other pages, and what lies over it fades into it. */
+const SPACE = { '--nx-bg': '#0b0b0a' } as CSSProperties
 
 export function Globe() {
   const { list, history, error, loaded, reload } = useLiveDevices()
@@ -207,7 +210,7 @@ export function Globe() {
 
   return (
     // Always dark: it is space.
-    <div data-theme="dark" className="relative -m-4 h-[calc(100%+2rem)] min-h-[420px] overflow-hidden bg-bg text-fg md:-m-6 md:h-[calc(100%+3rem)]">
+    <div data-theme="dark" style={SPACE} className="relative -m-4 h-[calc(100%+2rem)] min-h-[420px] overflow-hidden bg-bg text-fg md:-m-6 md:h-[calc(100%+3rem)]">
       <div ref={box} className="absolute inset-0 touch-none overflow-hidden" data-testid="globe">
         {drawable &&
           peers.map(({ device: d }) => {
@@ -235,7 +238,7 @@ export function Globe() {
               className={cx(
                 pointing && 'pointer-events-none',
                 'absolute top-0 left-0 max-w-44 rounded-lg border px-3 py-1.5 text-center opacity-0 backdrop-blur-sm transition-[border-color,background-color]',
-                selected === d.id ? 'border-accent bg-[#04471c]/75' : hovered === d.id ? 'border-accent/60 bg-elevated/85' : d.is_local ? 'border-[#058c42] bg-elevated/80' : 'border-line-strong/80 bg-bg/70',
+                selected === d.id ? 'border-accent bg-elevated/90' : hovered === d.id ? 'border-accent/60 bg-elevated/85' : d.is_local ? 'border-accent/45 bg-elevated/80' : 'border-line-strong/80 bg-bg/70',
               )}
             >
               <span className={cx('block text-[10px] font-semibold tracking-[0.12em] uppercase', d.is_local || d.online ? 'text-accent' : 'text-subtle')}>{status(d)}</span>
@@ -244,7 +247,7 @@ export function Globe() {
           ))}
       </div>
 
-      <header className="pointer-events-none absolute top-0 left-0 bg-[radial-gradient(ellipse_at_top_left,rgb(2_2_2/0.9),rgb(2_2_2/0.6)_45%,transparent_70%)] p-4 pr-28 pb-20 md:p-6 md:pr-32 md:pb-24">
+      <header className="pointer-events-none absolute top-0 left-0 bg-[radial-gradient(ellipse_at_top_left,rgb(11_11_10/0.9),rgb(11_11_10/0.6)_45%,transparent_70%)] p-4 pr-28 pb-20 md:p-6 md:pr-32 md:pb-24">
         <h1 className="text-[20px] font-semibold tracking-tight">Globe</h1>
         <p className="mt-0.5 text-[13px] text-muted" aria-live="polite">
           {!loaded ? 'Finding your devices…' : peers.length === 0 ? 'No paired devices yet' : `${online.length} of ${peers.length} device${peers.length === 1 ? '' : 's'} connected`}

@@ -2,7 +2,7 @@
 // them. It only draws what it is told; every value comes from the service.
 
 import {
-  AdditiveBlending, BackSide, BufferAttribute, BufferGeometry, Group, LinearMipmapLinearFilter, LinearSRGBColorSpace, Mesh, NoColorSpace, PerspectiveCamera, PlaneGeometry,
+  AdditiveBlending, BackSide, BufferAttribute, BufferGeometry, Color, Group, LinearMipmapLinearFilter, LinearSRGBColorSpace, Mesh, NoColorSpace, PerspectiveCamera, PlaneGeometry,
   Points, PointsMaterial, Raycaster, Scene, ShaderMaterial, SphereGeometry, Texture, TextureLoader, Vector2, Vector3, Vector4, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -192,7 +192,8 @@ export class Globe {
   ) {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'low-power' })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    this.renderer.setClearColor(0x020202, 1)
+    // Space: the page's own background there (SPACE in Globe.tsx), #0b0b0a.
+    this.renderer.setClearColor(new Color(11 / 255, 11 / 255, 10 / 255), 1)
     this.renderer.outputColorSpace = LinearSRGBColorSpace
     const canvas = this.renderer.domElement
     canvas.className = 'absolute inset-0 size-full touch-none outline-none'
@@ -567,7 +568,7 @@ function stars() {
     const r = Math.sqrt(1 - z * z)
     at.set([r * Math.cos(a) * 20, z * 20, r * Math.sin(a) * 20], i * 3)
     const b = 0.1 + next() ** 6 * 0.6
-    color.set([b * 0.8, b, b * 0.88], i * 3)
+    color.set([b, b * 0.97, b * 0.88], i * 3)
   }
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(at, 3))

@@ -23,10 +23,10 @@ const ICONS: Record<string, typeof Puzzle> = {
 
 type Filter = 'all' | 'installed' | string
 
-function status(p: StorePlugin): { label: string; tone: 'accent' | 'warn' | 'neutral' } | null {
+function status(p: StorePlugin): { label: string; tone: 'good' | 'warn' | 'neutral' } | null {
   if (!p.installed) return null
   if (p.installed.needs_more) return { label: 'Needs your OK', tone: 'warn' }
-  return p.installed.enabled ? { label: 'On', tone: 'accent' } : { label: 'Off', tone: 'neutral' }
+  return p.installed.enabled ? { label: 'On', tone: 'good' } : { label: 'Off', tone: 'neutral' }
 }
 
 function where(p: StorePlugin, roots: StorageRoot[]) {
@@ -411,7 +411,7 @@ function OwnPlugins({ folder, plugins, owner, reload }: { folder: string; plugin
                 <div className="flex flex-wrap items-center gap-2 font-medium">
                   {p.manifest?.name ?? p.id}
                   {p.manifest?.version && <span className="font-normal text-subtle">{p.manifest.version}</span>}
-                  {p.enabled ? <Badge tone="accent">On</Badge> : <Badge>Off</Badge>}
+                  {p.enabled ? <Badge tone="good">On</Badge> : <Badge>Off</Badge>}
                 </div>
                 {p.manifest?.description && <p className="text-muted">{p.manifest.description}</p>}
               </div>

@@ -231,7 +231,7 @@ export function Backup() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">To {b.device_name}</span>
                 <span className="text-muted">· {b.label}</span>
-                {!b.enabled ? <Badge>Paused</Badge> : running ? <Badge tone="accent">Backing up</Badge> : b.last_error ? <Badge tone="warn">{b.last_result}</Badge> : <Badge tone="accent">On</Badge>}
+                {!b.enabled ? <Badge>Paused</Badge> : running ? <Badge tone="accent">Backing up</Badge> : b.last_error ? <Badge tone="warn">{b.last_result}</Badge> : <Badge tone="good">On</Badge>}
               </div>
               <div className="text-[12.5px] text-muted">
                 {status.data.choices.filter((c) => b.sources.includes(c.key)).map((c) => c.label).join(', ')}

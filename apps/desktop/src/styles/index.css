@@ -3,59 +3,64 @@
 @import "@fontsource/cascadia-mono/400.css";
 @import "@fontsource/cascadia-mono/600.css";
 
-/* HearthDrive colours: #020202, #0D2818, #04471C, #058C42 and #16DB65, and
+/* HearthDrive colours: #CFDBD5, #E8EDDF, #F5CB5C, #242423 and #333533, and
    steps between them. Dark is the default; light is opt-in via data-theme.
-   Bright green only stands on dark; on light the accent is a deeper green
-   that small text can be read in. Every text colour has a contrast of at
-   least 4.5 on every surface. */
+   Yellow cannot be read as text on light, so there the accent is a deep
+   gold, and only filled buttons and badges (accent-fill) stay yellow.
+   Warnings are orange and "online" is sage, to tell them from the accent.
+   Every text colour has a contrast of at least 4.5 on every surface. */
 :root,
 [data-theme="dark"] {
-  --nx-bg: #020202;
-  --nx-panel: #07130c;
-  --nx-elevated: #0d2818;
-  --nx-hover: #103220;
-  --nx-line: #12301f;
-  --nx-line-strong: #04471c;
-  --nx-fg: #eaf6ee;
-  --nx-muted: #a5bfaf;
-  --nx-subtle: #7f9c8b;
-  --nx-accent: #16db65;
-  --nx-accent-strong: #5aeb94;
-  --nx-accent-soft: rgb(22 219 101 / 0.14);
-  --nx-accent-fg: #020202;
-  --nx-success: #16db65;
-  --nx-success-soft: rgb(22 219 101 / 0.14);
-  --nx-focus: #16db65;
-  --nx-danger: #ff7a7a;
-  --nx-danger-soft: rgb(255 122 122 / 0.12);
-  --nx-warn: #e8c25a;
-  --nx-warn-soft: rgb(232 194 90 / 0.12);
-  --nx-info: #7cc4d8;
+  --nx-bg: #242423;
+  --nx-panel: #2b2c2a;
+  --nx-elevated: #333533;
+  --nx-hover: #3e413d;
+  --nx-line: #3f423f;
+  --nx-line-strong: #565a55;
+  --nx-fg: #e8eddf;
+  --nx-muted: #cfdbd5;
+  --nx-subtle: #a9b5ae;
+  --nx-accent: #f5cb5c;
+  --nx-accent-strong: #fadf94;
+  --nx-accent-soft: rgb(245 203 92 / 0.14);
+  --nx-accent-fill: #f5cb5c;
+  --nx-accent-fill-strong: #fadf94;
+  --nx-accent-fg: #242423;
+  --nx-success: #93d1a8;
+  --nx-success-soft: rgb(147 209 168 / 0.14);
+  --nx-focus: #f5cb5c;
+  --nx-danger: #ff9a90;
+  --nx-danger-soft: rgb(255 154 144 / 0.13);
+  --nx-warn: #f7a76c;
+  --nx-warn-soft: rgb(247 167 108 / 0.13);
+  --nx-info: #8fcbdd;
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --nx-bg: #f5faf7;
-  --nx-panel: #ffffff;
-  --nx-elevated: #e6f2ea;
-  --nx-hover: #d8eadf;
-  --nx-line: #cbdfd2;
-  --nx-line-strong: #a9c9b5;
-  --nx-fg: #020202;
-  --nx-muted: #2f4a3a;
-  --nx-subtle: #4d6858;
-  --nx-accent: #047537;
-  --nx-accent-strong: #04471c;
-  --nx-accent-soft: rgb(5 140 66 / 0.12);
-  --nx-accent-fg: #ffffff;
-  --nx-success: #047537;
-  --nx-success-soft: rgb(5 140 66 / 0.12);
-  --nx-focus: #058c42;
-  --nx-danger: #b3261e;
-  --nx-danger-soft: rgb(179 38 30 / 0.08);
-  --nx-warn: #7a5200;
-  --nx-warn-soft: rgb(122 82 0 / 0.1);
-  --nx-info: #1f6178;
+  --nx-bg: #e8eddf;
+  --nx-panel: #f8faf4;
+  --nx-elevated: #e1e8da;
+  --nx-hover: #d6dfd2;
+  --nx-line: #cfdbd5;
+  --nx-line-strong: #a9b9b0;
+  --nx-fg: #242423;
+  --nx-muted: #333533;
+  --nx-subtle: #555b56;
+  --nx-accent: #6f5200;
+  --nx-accent-strong: #4f3b00;
+  --nx-accent-soft: rgb(245 203 92 / 0.34);
+  --nx-accent-fill: #f5cb5c;
+  --nx-accent-fill-strong: #ecba3b;
+  --nx-accent-fg: #242423;
+  --nx-success: #24623f;
+  --nx-success-soft: rgb(36 98 63 / 0.12);
+  --nx-focus: #7a5d00;
+  --nx-danger: #a3261b;
+  --nx-danger-soft: rgb(163 38 27 / 0.09);
+  --nx-warn: #934000;
+  --nx-warn-soft: rgb(147 64 0 / 0.1);
+  --nx-info: #1f5a70;
   color-scheme: light;
 }
 
@@ -74,6 +79,8 @@
   --color-accent: var(--nx-accent);
   --color-accent-strong: var(--nx-accent-strong);
   --color-accent-soft: var(--nx-accent-soft);
+  --color-accent-fill: var(--nx-accent-fill);
+  --color-accent-fill-strong: var(--nx-accent-fill-strong);
   --color-accent-fg: var(--nx-accent-fg);
   --color-success: var(--nx-success);
   --color-success-soft: var(--nx-success-soft);

@@ -23,7 +23,7 @@ interface Source {
 function StatusBadge({ link }: { link: ShareLink }) {
   switch (link.status) {
     case 'uploading': return <Badge tone="accent">{link.provider === 'pc' ? 'Preparing' : 'Uploading'}</Badge>
-    case 'active': return <Badge tone="accent">Active</Badge>
+    case 'active': return <Badge tone="good">Active</Badge>
     case 'expired': return <Badge>Expired</Badge>
     case 'failed': return <Badge tone="danger">Failed</Badge>
   }

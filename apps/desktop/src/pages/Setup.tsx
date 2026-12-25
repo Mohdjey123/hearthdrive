@@ -114,7 +114,7 @@ function MobileSetup({ defaultName }: { defaultName: string }) {
           )}
           {step === 'done' && (
             <div className="space-y-4 text-center">
-              <div className="mx-auto w-fit rounded-full bg-accent-soft p-3"><Check className="size-6 text-accent" /></div>
+              <div className="mx-auto w-fit rounded-full bg-success-soft p-3"><Check className="size-6 text-success" /></div>
               <h2 className="text-[15px] font-semibold">{joined ? `Paired with ${joined.host_name}` : 'This phone is ready'}</h2>
               <p className="text-muted">
                 {joined
@@ -288,7 +288,7 @@ body="Install the HearthDrive app on an Android phone and scan this computer's p
             <div className="space-y-4">
               {joined && (
                 <div className="flex items-center gap-2 rounded-md bg-accent-soft px-3 py-2">
-                  <Check className="size-4 text-accent" /> Paired with <span className="font-medium">{joined.host_name}</span>
+                  <Check className="size-4 text-success" /> Paired with <span className="font-medium">{joined.host_name}</span>
                 </div>
               )}
               <div>
@@ -301,7 +301,7 @@ body="Install the HearthDrive app on an Android phone and scan this computer's p
                 <ul className="space-y-1.5">
                   {roots.map((r) => (
                     <li key={r.id} className="flex items-center gap-2 rounded-md bg-elevated px-3 py-2">
-                      <Check className="size-4 text-accent" />
+                      <Check className="size-4 text-success" />
                       <span className="font-medium">{r.name}</span>
                       <span className="truncate text-muted">{r.absolute_path}</span>
                     </li>
@@ -321,7 +321,7 @@ body="Install the HearthDrive app on an Android phone and scan this computer's p
               <h2 className="text-[15px] font-semibold">Your cloud is ready</h2>
               <ul className="space-y-2">
                 <li className="flex items-start gap-2.5">
-                  <Check className="mt-0.5 size-4 text-accent" />
+                  <Check className="mt-0.5 size-4 text-success" />
                   <span><span className="font-medium">{nodeName}</span> is now a storage node running in the background.</span>
                 </li>
                 <li className="flex items-start gap-2.5">

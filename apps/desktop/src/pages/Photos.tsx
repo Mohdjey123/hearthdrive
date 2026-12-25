@@ -71,7 +71,7 @@ function Thumb({ item, url, selected, onOpen, onSelect, selecting }: {
           onClick={() => onSelect(!selected)}
           className={cx(
             'absolute top-1.5 left-1.5 flex size-5 items-center justify-center rounded-full border border-white/80 shadow',
-            selected ? 'bg-accent text-white' : 'bg-black/25 opacity-0 group-hover:opacity-100',
+            selected ? 'bg-accent-fill text-accent-fg' : 'bg-black/25 opacity-0 group-hover:opacity-100',
             selecting && 'opacity-100',
           )}
         >

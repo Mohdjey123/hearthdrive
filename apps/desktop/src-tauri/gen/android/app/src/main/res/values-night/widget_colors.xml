@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="widget_background">#07130C</color>
-    <color name="widget_button">#0D2818</color>
-    <color name="widget_text">#EAF6EE</color>
-    <color name="widget_muted">#A5BFAF</color>
-    <color name="widget_alert">#16DB65</color>
+    <color name="widget_background">#242423</color>
+    <color name="widget_button">#333533</color>
+    <color name="widget_text">#E8EDDF</color>
+    <color name="widget_muted">#CFDBD5</color>
+    <color name="widget_alert">#F5CB5C</color>
 </resources>

@@ -11,7 +11,7 @@ function StatusBadge({ t }: { t: Transfer }) {
   switch (t.status) {
     case 'queued': return <Badge>Queued</Badge>
     case 'uploading': return <Badge tone="accent">Uploading</Badge>
-    case 'done': return <Badge tone="accent"><CheckCircle2 className="size-3" /> Done</Badge>
+    case 'done': return <Badge tone="good"><CheckCircle2 className="size-3" /> Done</Badge>
     case 'cancelled': return <Badge>Cancelled</Badge>
     case 'error': return <Badge tone="danger"><XCircle className="size-3" /> Failed</Badge>
   }
@@ -33,7 +33,7 @@ function JobBadge({ job }: { job: Job }) {
     case 'paused': return <Badge tone="warn">Paused</Badge>
     case 'running': return <Badge tone="accent">{JOB_WORDS[job.kind]?.[0] ?? 'Running'}</Badge>
     case 'done':
-      return job.errors.length ? <Badge tone="warn">Done, {job.errors.length} skipped</Badge> : <Badge tone="accent"><CheckCircle2 className="size-3" /> Done</Badge>
+      return job.errors.length ? <Badge tone="warn">Done, {job.errors.length} skipped</Badge> : <Badge tone="good"><CheckCircle2 className="size-3" /> Done</Badge>
     case 'cancelled': return <Badge>Cancelled</Badge>
     case 'failed': return <Badge tone="danger"><XCircle className="size-3" /> Failed</Badge>
   }

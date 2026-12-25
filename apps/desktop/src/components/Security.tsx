@@ -392,7 +392,7 @@ export function SecurityPanel() {
             {s.two_factor ? (
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="size-4 text-accent" /> On since {formatDate(s.two_factor_since)}
+                  <ShieldCheck className="size-4 text-success" /> On since {formatDate(s.two_factor_since)}
                 </div>
                 <div className={s.recovery_codes_left <= 3 ? 'text-[12px] text-warn' : 'text-[12px] text-subtle'}>
                   {s.recovery_codes_left} recovery code{s.recovery_codes_left === 1 ? '' : 's'} left

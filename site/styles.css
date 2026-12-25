@@ -22,19 +22,19 @@
 }
 
 :root {
-  --ink: #020202;
-  --ink-soft: #1B3425;
-  --stone: #4D6858;
-  --paper: #F5FAF7;
-  --sand: #E6F2EA;
-  --line: #CBDFD2;
-  --accent: #04793A;
-  --accent-text: #04471C;
-  --accent-hover: #04471C;
-  --on-accent: #F5FAF7;
-  --focus: #058C42;
-  --shot-edge: #B4CCBD;
-  --bezel: #020202;
+  --ink: #242423;
+  --ink-soft: #333533;
+  --stone: #525853;
+  --paper: #E8EDDF;
+  --sand: #CFDBD5;
+  --line: #B9C7BF;
+  --accent: #F5CB5C;
+  --accent-text: #6B4F00;
+  --accent-hover: #ECBA3B;
+  --on-accent: #242423;
+  --focus: #7A5D00;
+  --shot-edge: #A9B9B0;
+  --bezel: #242423;
   --sans: "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: "Cascadia Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   color-scheme: light;
@@ -42,18 +42,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #EAF6EE;
-    --ink-soft: #C9DBD0;
-    --stone: #A5BFAF;
-    --paper: #020202;
-    --sand: #0D2818;
-    --line: #04471C;
-    --accent: #16DB65;
-    --accent-text: #16DB65;
-    --accent-hover: #5AEB94;
-    --on-accent: #020202;
-    --shot-edge: #0D2818;
-    --bezel: #1B3425;
+    --ink: #E8EDDF;
+    --ink-soft: #CFDBD5;
+    --stone: #A9B5AE;
+    --paper: #242423;
+    --sand: #333533;
+    --line: #4A4E49;
+    --accent: #F5CB5C;
+    --accent-text: #F5CB5C;
+    --accent-hover: #FADF94;
+    --on-accent: #242423;
+    --shot-edge: #4A4E49;
+    --bezel: #4A4E49;
+    --focus: #F5CB5C;
     color-scheme: dark;
   }
 }

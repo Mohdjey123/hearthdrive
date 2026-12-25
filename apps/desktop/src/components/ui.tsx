@@ -26,7 +26,7 @@ export function Button({
         'nx-btn inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none',
         'disabled:opacity-50 disabled:pointer-events-none',
         size === 'sm' ? 'h-7 px-2.5 text-[12px]' : 'h-8 px-3 text-[13px]',
-        variant === 'primary' && 'bg-accent text-accent-fg hover:bg-accent-strong',
+        variant === 'primary' && 'bg-accent-fill text-accent-fg hover:bg-accent-fill-strong',
         variant === 'secondary' && 'bg-elevated text-fg border border-line hover:bg-hover hover:border-line-strong',
         variant === 'ghost' && 'text-muted hover:text-fg hover:bg-hover',
         variant === 'danger' && 'bg-danger-soft text-danger border border-transparent hover:border-danger/40',
@@ -116,13 +116,14 @@ export function StatusDot({ tone }: { tone: 'online' | 'offline' | 'busy' | 'err
   )
 }
 
-export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'accent' | 'warn' | 'danger'; children: ReactNode }) {
+export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'accent' | 'good' | 'warn' | 'danger'; children: ReactNode }) {
   return (
     <span
       className={cx(
         'inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium',
         tone === 'neutral' && 'bg-elevated text-muted',
         tone === 'accent' && 'bg-accent-soft text-accent',
+        tone === 'good' && 'bg-success-soft text-success',
         tone === 'warn' && 'bg-warn-soft text-warn',
         tone === 'danger' && 'bg-danger-soft text-danger',
       )}

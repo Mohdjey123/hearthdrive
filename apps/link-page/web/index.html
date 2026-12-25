@@ -9,18 +9,18 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2304793A' fill-rule='evenodd' d='M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23F5CB5C' fill-rule='evenodd' d='M3.2 29V20.4A12.8 12.8 0 0 1 28.8 20.4V29ZM9.2 29V20.2A6.8 6.8 0 0 1 22.8 20.2V29Z'/%3E%3C/svg%3E">
 <style>
   :root {
-    --ink: #020202; --ink-soft: #1B3425; --stone: #4D6858; --paper: #F5FAF7; --sand: #E6F2EA;
-    --line: #CBDFD2; --accent: #04793A; --accent-hover: #04471C; --on-accent: #F5FAF7; --focus: #058C42;
+    --ink: #242423; --ink-soft: #333533; --stone: #525853; --paper: #E8EDDF; --sand: #CFDBD5;
+    --line: #B9C7BF; --accent: #6B4F00; --fill: #F5CB5C; --fill-hover: #ECBA3B; --on-fill: #242423; --focus: #7A5D00;
     --bad: #A3261B;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --ink: #EAF6EE; --ink-soft: #C9DBD0; --stone: #A5BFAF; --paper: #020202; --sand: #0D2818;
-      --line: #04471C; --accent: #16DB65; --accent-hover: #5AEB94; --on-accent: #020202; --bad: #F2867A;
+      --ink: #E8EDDF; --ink-soft: #CFDBD5; --stone: #A9B5AE; --paper: #242423; --sand: #333533;
+      --line: #4A4E49; --accent: #F5CB5C; --fill-hover: #FADF94; --focus: #F5CB5C; --bad: #FF9A90;
     }
   }
   * { box-sizing: border-box; }
@@ -45,9 +45,9 @@
   .file svg { flex: none; width: 40px; height: 40px; stroke: var(--accent); fill: none; stroke-width: 1.6; }
   button, .button {
     font: inherit; font-weight: 600; border: 0; border-radius: 9px; padding: 11px 20px; cursor: pointer;
-    background: var(--accent); color: var(--on-accent); min-height: 44px;
+    background: var(--fill); color: var(--on-fill); min-height: 44px;
   }
-  button:hover { background: var(--accent-hover); }
+  button:hover { background: var(--fill-hover); }
   button.quiet { background: transparent; color: var(--ink); border: 1px solid var(--line); }
   button:disabled { opacity: .6; cursor: default; }
   :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

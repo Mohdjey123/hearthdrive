@@ -146,7 +146,7 @@ export function Toasts() {
           {t.tone === 'error' ? (
             <AlertCircle className="mt-px size-4 shrink-0 text-danger" />
           ) : (
-            <CheckCircle2 className="mt-px size-4 shrink-0 text-accent" />
+            <CheckCircle2 className="mt-px size-4 shrink-0 text-success" />
           )}
           {t.tone === 'error' ? (
             <>

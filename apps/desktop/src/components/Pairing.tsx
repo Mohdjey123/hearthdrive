@@ -174,7 +174,7 @@ export function InviteModal({ open, onClose }: { open: boolean; onClose: () => v
         <div className="flex justify-center py-10"><Spinner /></div>
       ) : paired ? (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
-          <div className="rounded-full bg-accent-soft p-3"><Check className="size-6 text-accent" /></div>
+          <div className="rounded-full bg-success-soft p-3"><Check className="size-6 text-success" /></div>
           <div className="font-medium">Device added</div>
           <p className="text-muted">It can now browse this {thisDevice()}'s files, and you can browse its files from here.</p>
         </div>
@@ -302,7 +302,7 @@ export function JoinForm({ onJoined, onCancel, initialLink }: { onJoined: (join:
     return (
       <div className="space-y-4">
         {join.status === 'approved' ? (
-          <div className="flex items-center gap-2 font-medium"><Check className="size-4 text-accent" /> Joined {join.host_name}</div>
+          <div className="flex items-center gap-2 font-medium"><Check className="size-4 text-success" /> Joined {join.host_name}</div>
         ) : failed ? (
           <>
             <div className="flex items-center gap-2 font-medium"><ShieldAlert className="size-4 text-danger" /> Not paired</div>
@@ -380,7 +380,7 @@ export function JoinModal({ open, onClose, link }: { open: boolean; onClose: () 
     <Modal open={open} onClose={onClose} title={isMobile() ? 'Pair with a computer' : 'Join a cloud'} footer={done && <Button variant="primary" onClick={onClose}>Done</Button>}>
       {done ? (
         <div className="flex flex-col items-center gap-2 py-6 text-center">
-          <div className="rounded-full bg-accent-soft p-3"><Check className="size-6 text-accent" /></div>
+          <div className="rounded-full bg-success-soft p-3"><Check className="size-6 text-success" /></div>
           <div className="font-medium">Paired with {done.host_name}</div>
           <p className="text-muted">You can browse its files from Files → device menu.</p>
           <Badge tone="accent">Each computer keeps its own files</Badge>

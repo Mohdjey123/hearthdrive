@@ -373,7 +373,7 @@ export function Copies() {
                       On this computer{good.length ? ` and ${good.map((c) => c.device_name).join(', ')}` : ''}
                     </div>
                   </div>
-                  <Badge tone={total >= 2 ? 'accent' : 'warn'}>{total} {total === 1 ? 'copy' : 'copies'}</Badge>
+                  <Badge tone={total >= 2 ? 'good' : 'warn'}>{total} {total === 1 ? 'copy' : 'copies'}</Badge>
                   {peers.length > g.copies.length && (
                     <Button size="sm" variant="ghost" onClick={() => setAdding({ preset: g })}>Add another</Button>
                   )}

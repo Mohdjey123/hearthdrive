@@ -96,7 +96,7 @@ export function Sidebar({ current }: { current: Page }) {
             <Icon className={cx('size-4', current === page && 'text-accent')} />
             <span className="flex-1 text-left">{label}</span>
             {page === 'transfers' && active > 0 && (
-              <span className="rounded bg-accent px-1.5 text-[11px] font-semibold text-accent-fg tabular">{active}</span>
+              <span className="rounded bg-accent-fill px-1.5 text-[11px] font-semibold text-accent-fg tabular">{active}</span>
             )}
           </button>
         ))}

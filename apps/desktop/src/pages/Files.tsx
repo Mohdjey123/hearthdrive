@@ -347,7 +347,7 @@ function Details({ file, rootName, fapi, writable, onChanged, onClose }: {
     ['Modified', formatDate(file.modified_at)],
     ['Created', formatDate(file.created_at)],
     ['Indexed', formatRelative(file.indexed_at)],
-    ['Availability', <Badge tone={file.availability === 'online' ? 'accent' : 'warn'}>{file.availability}</Badge>],
+    ['Availability', <Badge tone={file.availability === 'online' ? 'good' : 'warn'}>{file.availability}</Badge>],
     ['BLAKE3', file.is_dir ? '—' : file.content_hash ? <span className="font-mono text-[11px] break-all">{file.content_hash}</span> : <span className="text-subtle">Pending (computed in background)</span>],
   ]
   return (

@@ -1,4 +1,4 @@
-// The palette, as light: #020202 #0D2818 #04471C #058C42 #16DB65.
+// The palette, as light: #CFDBD5 #E8EDDF #F5CB5C #242423 #333533.
 
 export const EARTH_VERTEX = /* glsl */ `
 varying vec2 vUv;
@@ -31,35 +31,35 @@ void main() {
   // Where the sun really is right now: a soft day, not a bright one.
   float day = smoothstep(-0.18, 0.45, dot(vNormal, sun));
 
-  vec3 sea = mix(vec3(0.004, 0.014, 0.009), vec3(0.012, 0.085, 0.048), m.r * 1.5);
-  vec3 ground = mix(vec3(0.05, 0.092, 0.069), vec3(0.27, 0.43, 0.335), pow(m.r, 1.05));
+  vec3 sea = mix(vec3(0.045, 0.047, 0.045), vec3(0.105, 0.113, 0.108), m.r * 1.5);
+  vec3 ground = mix(vec3(0.115, 0.121, 0.116), vec3(0.43, 0.455, 0.44), pow(m.r, 1.05));
   vec3 color = mix(sea * mix(0.75, 1.35, day), ground * mix(0.72, 1.3, day), land);
 
   // Shores glow: a fine bright line with light falling inland from it.
   float line = exp(-coast * coast / (0.9 + soft * soft * 0.8));
   float inland = land * exp(-max(coast, 0.0) / 7.0);
   float shallows = (1.0 - land) * exp(min(coast, 0.0) / 7.0);
-  color += vec3(0.5, 0.9, 0.68) * line * 0.3;
-  color += vec3(0.1, 0.5, 0.29) * inland * 0.3;
-  color += vec3(0.016, 0.28, 0.11) * shallows * 0.28;
+  color += vec3(0.91, 0.93, 0.87) * line * 0.3;
+  color += vec3(0.38, 0.36, 0.27) * inland * 0.3;
+  color += vec3(0.19, 0.18, 0.13) * shallows * 0.28;
 
   // City lights, by night.
-  color += mix(vec3(0.086, 0.86, 0.4), vec3(0.85, 1.0, 0.9), m.g) * pow(m.g, 1.5) * mix(1.5, 0.25, day);
+  color += mix(vec3(0.961, 0.72, 0.27), vec3(1.0, 0.95, 0.8), m.g) * pow(m.g, 1.5) * mix(1.5, 0.25, day);
 
   // Devices light up the ground around them.
   for (int i = 0; i < 12; i++) {
     vec3 off = vNormal - lamps[i].xyz;
     float near = dot(off, off);
-    color += vec3(0.05, 0.6, 0.29) * lamps[i].w * (exp(-near * 22.0) * 0.16 + exp(-near * 160.0) * 0.22) * (0.35 + land * 0.65);
+    color += vec3(0.6, 0.45, 0.16) * lamps[i].w * (exp(-near * 22.0) * 0.16 + exp(-near * 160.0) * 0.22) * (0.35 + land * 0.65);
   }
 
   // Light from above, and air along the edge.
   color *= mix(0.42, 1.08, smoothstep(-0.1, 0.95, facing));
   float rim = pow(1.0 - facing, 3.6);
   float high = smoothstep(-0.7, 0.8, vNormal.y);
-  color += vec3(0.02, 0.62, 0.29) * rim * mix(0.4, 0.9, high);
+  color += vec3(0.55, 0.47, 0.25) * rim * mix(0.4, 0.9, high);
   // A crisp line of light where the air is seen edge-on.
-  color += vec3(0.62, 1.0, 0.79) * exp(-facing * facing * 260.0) * mix(0.15, 0.85, high);
+  color += vec3(1.0, 0.94, 0.76) * exp(-facing * facing * 260.0) * mix(0.15, 0.85, high);
   gl_FragColor = vec4(color, 1.0);
 }`
 
@@ -83,7 +83,7 @@ void main() {
   float high = clamp((pass - 0.995) / 0.2, 0.0, 1.0);
   float glow = pow(1.0 - high, 4.5) * 0.5 + exp(-high * 42.0) * 0.6;
   float top = mix(0.35, 1.0, smoothstep(-0.8, 0.9, vNormal.y));
-  gl_FragColor = vec4(vec3(0.07, 0.86, 0.4) * glow * top, 1.0);
+  gl_FragColor = vec4(vec3(0.8, 0.65, 0.3) * glow * top, 1.0);
 }`
 
 /** A band of constant width on the screen along an arc. */
@@ -135,12 +135,12 @@ void main() {
 
   // Not connected: a faint broken line, no light in it.
   float dash = smoothstep(0.42, 0.5, abs(fract(vAlong * beads * 9.0) - 0.5) * 2.0);
-  vec3 off = vec3(0.3, 0.42, 0.36) * core * dash * (0.34 + marked * 0.4);
+  vec3 off = vec3(0.42, 0.44, 0.42) * core * dash * (0.34 + marked * 0.4);
 
   float breath = 0.86 + 0.14 * sin(time * 1.6 + vAlong * 4.0);
-  vec3 green = vec3(0.086, 0.86, 0.396);
-  vec3 on = mix(green, vec3(0.8, 1.0, 0.88), 0.45) * core * (0.72 + marked * 0.4) * breath;
-  on += green * halo * (0.2 + marked * 0.16 + max(sending, receiving) * 0.2) * breath;
+  vec3 sunny = vec3(0.961, 0.796, 0.361);
+  vec3 on = mix(sunny, vec3(1.0, 0.96, 0.84), 0.35) * core * (0.72 + marked * 0.4) * breath;
+  on += sunny * halo * (0.2 + marked * 0.16 + max(sending, receiving) * 0.2) * breath;
 
   // Real traffic: light runs the way the bytes go, more of it when more go.
   float light = comet(vAlong * beads - moved.x) * sending + comet((1.0 - vAlong) * beads - moved.y) * receiving;
@@ -148,11 +148,11 @@ void main() {
     float x = vAlong - beat;
     light += (x < 0.0 ? exp(x * 16.0) : exp(-x * 90.0)) * 0.55;
   }
-  on += vec3(0.86, 1.0, 0.92) * light * (core * 1.7 + halo * 0.6);
+  on += vec3(1.0, 0.97, 0.88) * light * (core * 1.7 + halo * 0.6);
 
   // The tip shines while the arc is drawn.
   float tip = grown < 0.999 ? exp(-(grown - vAlong) * 30.0) : 0.0;
-  on += vec3(0.8, 1.0, 0.9) * tip * (core + halo * 0.6);
+  on += vec3(1.0, 0.96, 0.84) * tip * (core + halo * 0.6);
 
   gl_FragColor = vec4(mix(off, on, live) * ends, 1.0);
 }`
@@ -180,15 +180,15 @@ void main() {
   float dot_ = smoothstep(0.115, 0.085, r);
   float halo = exp(-r * r * 14.0) * smoothstep(1.0, 0.6, r);
   float ring = exp(-pow((r - 0.27 - marked * 0.05) * 38.0, 2.0));
-  vec3 green = vec3(0.086, 0.86, 0.396);
+  vec3 sunny = vec3(0.961, 0.796, 0.361);
   // Rings go out while data moves.
   float wave = fract(time * 0.7);
   float waves = busy * exp(-pow((r - 0.2 - wave * 0.7) * 26.0, 2.0)) * (1.0 - wave);
   // The main computer shines like a star.
   float flare = central * (exp(-abs(vAt.y) * 60.0) * exp(-abs(vAt.x) * 3.4) + 0.5 * exp(-abs(vAt.x) * 60.0) * exp(-abs(vAt.y) * 6.0)) * smoothstep(1.0, 0.5, r);
-  vec3 on = vec3(0.88, 1.0, 0.93) * dot_ + green * (halo * (0.55 + central * 0.35 + marked * 0.3) + ring * (0.35 + central * 0.4 + marked * 0.5) + waves * 0.9)
-    + vec3(0.6, 1.0, 0.78) * flare * (0.6 + 0.12 * sin(time * 1.3));
-  vec3 off = vec3(0.42, 0.52, 0.47) * (smoothstep(0.1, 0.075, r) * 0.5 + ring * (0.4 + marked * 0.6));
+  vec3 on = vec3(1.0, 0.98, 0.9) * dot_ + sunny * (halo * (0.55 + central * 0.35 + marked * 0.3) + ring * (0.35 + central * 0.4 + marked * 0.5) + waves * 0.9)
+    + vec3(1.0, 0.9, 0.62) * flare * (0.6 + 0.12 * sin(time * 1.3));
+  vec3 off = vec3(0.5, 0.53, 0.5) * (smoothstep(0.1, 0.075, r) * 0.5 + ring * (0.4 + marked * 0.6));
   vec3 color = mix(off, on, live);
   gl_FragColor = vec4(color, 1.0);
 }`

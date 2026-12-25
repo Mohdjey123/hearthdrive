@@ -8,8 +8,8 @@ import { formatBytes, formatDate, formatRelative } from '../lib/format'
 import { toast, toastError } from '../components/Toasts'
 import { Badge, Button, ErrorNote, Modal, PageHeader, Panel, Progress, ProgressBar, Spinner, StatusDot, cx } from '../components/ui'
 
-const HEALTH: Record<PhysicalDisk['health'], { tone: 'accent' | 'warn' | 'danger' | 'neutral'; label: string }> = {
-  healthy: { tone: 'accent', label: 'Healthy' },
+const HEALTH: Record<PhysicalDisk['health'], { tone: 'good' | 'warn' | 'danger' | 'neutral'; label: string }> = {
+  healthy: { tone: 'good', label: 'Healthy' },
   warning: { tone: 'warn', label: 'Warning' },
   unhealthy: { tone: 'danger', label: 'Failing' },
   unknown: { tone: 'neutral', label: 'Unknown' },
@@ -19,7 +19,7 @@ function Problems({ health }: { health: StorageHealth }) {
   if (health.problems.length === 0) {
     return (
       <div className="flex items-center gap-2 text-[13px]">
-        <CheckCircle2 className="size-4 text-accent" /> Nothing needs attention.
+        <CheckCircle2 className="size-4 text-success" /> Nothing needs attention.
       </div>
     )
   }

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The home-screen widget, in the app's light colours (dark in values-night). -->
 <resources>
-    <color name="widget_background">#FFFFFF</color>
-    <color name="widget_button">#E6F2EA</color>
-    <color name="widget_text">#020202</color>
-    <color name="widget_muted">#2F4A3A</color>
-    <color name="widget_alert">#04793A</color>
+    <color name="widget_background">#F8FAF4</color>
+    <color name="widget_button">#E1E8DA</color>
+    <color name="widget_text">#242423</color>
+    <color name="widget_muted">#333533</color>
+    <color name="widget_alert">#6F5200</color>
 </resources>

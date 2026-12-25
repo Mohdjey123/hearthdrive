@@ -283,7 +283,7 @@ function BackupCard({ set, onChanged }: { set: SnapshotSet; onChanged: () => voi
           <div className="flex items-center gap-1.5 text-[11.5px] text-subtle">
             {set.device_name}
             {set.encrypted ? (
-              <Badge tone="accent"><Lock className="mr-1 inline size-3" />Encrypted</Badge>
+              <Badge tone="good"><Lock className="mr-1 inline size-3" />Encrypted</Badge>
             ) : (
               <Badge>Not encrypted</Badge>
             )}
