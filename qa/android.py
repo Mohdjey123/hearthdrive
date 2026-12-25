@@ -4,7 +4,8 @@ background and back, and take screenshots.
 
     python -P qa/android.py path/to/app.apk
 
-Needs a running emulator (adb devices). Writes qa/out/android-<run>/.
+Needs a running emulator, and never touches a phone that is connected too: it
+starts by uninstalling the app, with everything the app holds. Writes qa/out/android-<run>/.
 """
 from __future__ import annotations
 
@@ -26,6 +27,15 @@ RUN = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
 OUT = Path(__file__).resolve().parent / 'out' / f'android-{RUN}'
 OUT.mkdir(parents=True, exist_ok=True)
 R = Report()
+
+
+def pick_emulator():
+    """Every adb call goes to the emulator, whatever else is connected."""
+    lines = subprocess.run([ADB, 'devices'], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    found = [n for n, _, state in (l.partition('\t') for l in lines) if n.startswith('emulator-') and state.strip() == 'device']
+    if not found:
+        sys.exit('No emulator is running. This check wipes the app, so it does not run on a phone.')
+    os.environ['ANDROID_SERIAL'] = found[0]
 
 
 def adb(*args, check=True, binary=False, timeout=120):
@@ -59,12 +69,13 @@ def service_port() -> int | None:
 
 
 def main():
+    pick_emulator()
     apk = sys.argv[1]
     R.metrics['android_version'] = adb('shell', 'getprop', 'ro.build.version.release').strip()
     R.metrics['abi'] = adb('shell', 'getprop', 'ro.product.cpu.abi').strip()
     R.metrics['screen'] = adb('shell', 'wm', 'size').strip()
     R.metrics['apk_mb'] = round(Path(apk).stat().st_size / 1e6, 1)
-    adb('logcat', '-c', check=False)
+    adb('logcat', '-b', 'all', '-c', check=False)
 
     with R.check('android', 'install the APK'):
         adb('uninstall', PKG, check=False)
@@ -138,6 +149,10 @@ def main():
         shot('05-dark')
         adb('shell', 'cmd', 'uimode', 'night', 'no')
         assert pid()
+    with R.check('android', 'none of these recreates the window, which would break Back', 'break'):
+        log = adb('logcat', '-b', 'events', '-d', timeout=60)
+        gone = [l for l in log.splitlines() if 'wm_on_destroy_called' in l and f'{PKG}.MainActivity' in l]
+        assert not gone, gone[:3]
     with R.check('android', 'memory use', 'perf') as c:
         mem = adb('shell', 'dumpsys', 'meminfo', PKG)
         m = re.search(r'TOTAL PSS:\s+(\d+)', mem) or re.search(r'TOTAL\s+(\d+)', mem)

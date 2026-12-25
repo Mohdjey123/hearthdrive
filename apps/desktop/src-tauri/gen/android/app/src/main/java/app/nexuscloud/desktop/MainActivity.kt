@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -155,6 +156,17 @@ class MainActivity : TauriActivity() {
     // The web view can be tapped, so screen readers want a name for it.
     webView.contentDescription = "HearthDrive"
     webView.addJavascriptInterface(Bridge(), "NexusAndroid")
+  }
+
+  /**
+   * A new text or display size, like rotation, does not recreate this
+   * activity (`configChanges` in the manifest): that loaded the page afresh
+   * and left Back closing the app. A web view reads the text size only when
+   * it is made, so it is passed on here.
+   */
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    webView?.settings?.textZoom = Math.round(newConfig.fontScale * 100)
   }
 
   /** Tells the page something changed, as a DOM event on `window`. */
